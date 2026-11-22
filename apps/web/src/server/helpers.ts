@@ -97,7 +97,7 @@ export async function ensureConceptItems(
   try {
     if (capError) throw capError
     const avoidStems = existing.slice(0, 3).map((r) => (JSON.parse(r.payloadJson) as ItemPayload).stem)
-    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId, heartbeat: heartbeat?.renew })
+    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId, heartbeat: heartbeat ? () => heartbeat.renew() : undefined })
     return [...existing.map(asItem), ...generated]
   } finally {
     // Release only our own claim; a failed release must not mask the generation's error.
@@ -120,7 +120,7 @@ export async function generateConceptItems(
   db: Db,
   concept: typeof concepts.$inferSelect,
   topic: typeof topics.$inferSelect,
-  opts: { targetDifficulty: number; spread?: boolean; avoidStems: string[]; want: number; maxRounds: number; learnerId: string | null; orgId?: string | null; sessionId?: string; heartbeat?: () => Promise<void> },
+  opts: { targetDifficulty: number; spread?: boolean; avoidStems: string[]; want: number; maxRounds: number; learnerId: string | null; orgId?: string | null; sessionId?: string; heartbeat?: () => Promise<void>; holdCall?: (timeoutMs: number) => Promise<void> },
 ): Promise<StoredItem[]> {
   const { learnerId, orgId, avoidStems } = opts
   const misconceptions = JSON.parse(concept.misconceptionsJson) as string[]
@@ -154,6 +154,7 @@ export async function generateConceptItems(
         orgId,
         topicId: topic.id,
         sessionId: opts.sessionId,
+        beforeFetch: opts.holdCall,
       })
       await opts.heartbeat?.()
       const drafted = batch.items.flatMap((i) => {
@@ -175,6 +176,7 @@ export async function generateConceptItems(
             orgId,
             topicId: topic.id,
             sessionId: opts.sessionId,
+            beforeFetch: opts.holdCall,
           })
         ).results
       } catch (e) {
