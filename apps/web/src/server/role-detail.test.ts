@@ -140,6 +140,8 @@ it('releases a build claim left by a request that died, so the role can be rebui
   const claim = raw.prepare("UPDATE topics SET status = 'generating', gen_started_at = ? WHERE id = 'picker-topic'")
   claim.run(Date.now())
   expect((await read()).role.topicStatus).toBe('generating')
+  claim.run(Date.now() - 4 * 60 * 1000)
+  expect((await read()).role.topicStatus).toBe('generating')
   claim.run(Date.now() - 11 * 60 * 1000)
   expect((await read()).role.topicStatus).toBe('failed')
   expect(raw.prepare("SELECT status FROM topics WHERE id = 'picker-topic'").get()).toEqual({ status: 'failed' })
