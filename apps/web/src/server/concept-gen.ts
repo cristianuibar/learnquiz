@@ -9,7 +9,7 @@ import { claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-hea
 import { assertWithinCompanyCap, COMPANY_CAP_MESSAGE } from '@/server/model-cap'
 
 export const ITEMS_PER_CONCEPT = 6
-export { STALE_CLAIM_MS } from '@/server/claim-heartbeat'
+const CALL_GRACE_MS = 30_000
 
 const activeItems = async (db: Db, conceptId: string) =>
   (await db.select({ n: count() }).from(items).where(and(eq(items.conceptId, conceptId), eq(items.status, 'active'))))[0]?.n ?? 0
@@ -39,7 +39,7 @@ export async function processConcept(db: Db, conceptId: string): Promise<void> {
       await generateConceptItems(db, concept, topic, {
         targetDifficulty: 3, spread: true, want: ITEMS_PER_CONCEPT - have, maxRounds: 3,
         avoidStems: existing.map((r) => (JSON.parse(r.payloadJson) as { stem: string }).stem),
-        learnerId: null, orgId: topic.orgId, heartbeat: heartbeat.renew,
+        learnerId: null, orgId: topic.orgId, heartbeat: () => heartbeat.renew(), holdCall: (timeoutMs) => heartbeat.renew(timeoutMs + CALL_GRACE_MS),
       })
     }
     // A partial set is still ready: its questions are live, and learner sessions top it up.

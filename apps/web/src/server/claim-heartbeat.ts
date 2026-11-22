@@ -25,9 +25,10 @@ export function heartbeatClaim(db: Db, conceptId: string, initialAt: number) {
   let pending: Promise<void> = Promise.resolve()
   const owned = () => and(eq(concepts.id, conceptId), eq(concepts.genStatus, 'generating'), eq(concepts.genStartedAt, at))
   // Serialize interval and between-step updates so they always compare against our latest timestamp.
-  const renew = () => {
+  const renew = (holdMs = 0) => {
     pending = pending.then(async () => {
-      const next = Math.max(Date.now(), at + 1)
+      const now = Date.now()
+      const next = Math.max(now, now + holdMs - STALE_CLAIM_MS, at + 1)
       const renewed = await db.update(concepts).set({ genStartedAt: next }).where(owned()).returning({ id: concepts.id })
       if (!renewed.length) throw new Error('Concept generation claim was replaced')
       at = next

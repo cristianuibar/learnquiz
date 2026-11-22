@@ -392,3 +392,39 @@ it('heartbeats a company writer through 220 seconds of items and self-check with
   expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00'")).toEqual({ n: 6 })
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('keeps a company claim through items and self-check calls that outlast the stale window while no timer fires', async () => {
+  raw.exec("DELETE FROM concepts WHERE id <> 'c00'")
+  const overlapping: number[] = []
+  let inCall = false
+  fetchModel.mockImplementation(async (url, init) => {
+    if (inCall) return answerModel(url, init)
+    inCall = true
+    vi.setSystemTime(Date.now() + 150_000)
+    overlapping.push(await drainConceptQueue())
+    inCall = false
+    return answerModel(url, init)
+  })
+  expect(await drainConceptQueue()).toBe(1)
+  expect(overlapping).toEqual([0, 0])
+  expect(states()).toEqual([{ id: 'c00', gen_status: 'ready', gen_error: null }])
+  expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00'")).toEqual({ n: 6 })
+  expect(fetchModel).toHaveBeenCalledTimes(2)
+})
+
+it('recovers a company claim exactly once through overlapping drains after its writer dies mid-call', async () => {
+  raw.exec("DELETE FROM concepts WHERE id <> 'c00'")
+  vi.useFakeTimers()
+  let calling!: () => void
+  const called = new Promise<void>((r) => { calling = r })
+  fetchModel.mockImplementationOnce(() => { calling(); return new Promise<Response>(() => {}) })
+  void drainConceptQueue()
+  await called
+  vi.setSystemTime(Date.now() + 150_000)
+  expect(await drainConceptQueue()).toBe(0)
+  vi.setSystemTime(Date.now() + 150_000)
+  await Promise.all([drainConceptQueue(), drainConceptQueue()])
+  expect(states()).toEqual([{ id: 'c00', gen_status: 'ready', gen_error: null }])
+  expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00'")).toEqual({ n: 6 })
+  expect(fetchModel).toHaveBeenCalledTimes(3)
+})

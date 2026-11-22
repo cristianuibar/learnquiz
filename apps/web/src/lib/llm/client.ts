@@ -99,6 +99,7 @@ type ChatJsonOpts<T> = {
   user: string
   maxTokens?: number
   timeoutMs?: number
+  beforeFetch?: (timeoutMs: number) => Promise<void>
   retry?: boolean
   learnerId?: string | null
   orgId?: string | null // Company calls also count against the company's daily cap.
@@ -128,7 +129,9 @@ async function callJson<T>(opts: ChatJsonOpts<T>, selected: ReturnType<typeof jo
   const clean = (s: string) => (selected.apiKey ? s.replaceAll(selected.apiKey, '[redacted]') : s).slice(0, 300)
 
   let failure = ''
+  const timeoutMs = opts.timeoutMs ?? PURPOSE_TIMEOUT_MS[opts.purpose] ?? 120_000
   for (let attempt = 0; attempt < (opts.retry === false ? 1 : 2); attempt++) {
+    await opts.beforeFetch?.(timeoutMs)
     // Daily cap backstop for every attempt: the slot is reserved atomically before fetch,
     // so a capped learner gets a 429 and no new model_calls row, and concurrent calls cannot overshoot.
     const reservedId = await reserve({ ...log, id: crypto.randomUUID() }, opts.orgId)
@@ -153,7 +156,7 @@ async function callJson<T>(opts: ChatJsonOpts<T>, selected: ReturnType<typeof jo
             max_tokens: opts.maxTokens ?? 8192, // reasoning tokens spend this budget too
             response_format: { type: 'json_object' },
           }),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? PURPOSE_TIMEOUT_MS[opts.purpose] ?? 120_000),
+          signal: AbortSignal.timeout(timeoutMs),
         })
       } catch (e) {
         throw new LlmError(`network: ${e instanceof Error ? e.message : e}`, 502)
