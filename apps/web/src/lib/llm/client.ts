@@ -4,6 +4,7 @@ import { getDb } from '@/db'
 import { modelCalls } from '@/db/schema'
 import { COMPANY_DAILY_MODEL_CALL_CAP, isOverDailyCap } from '@/lib/limits'
 import { META_MODELS, PROVIDERS, type ModelJob } from '@/lib/llm/models'
+import { retryDb } from '@/server/db-retry'
 import { getEnv } from '@/server/env'
 import { abandonPendingModelCalls, COMPANY_CAP_MESSAGE, companyCallsToday, dailyCapError, reserveModelCall } from '@/server/model-cap'
 
@@ -276,7 +277,6 @@ async function logCall(
     const model = opts.model
     const price = PRICES[model.replace(/^accounts\/fireworks\/models\//, '')]
     const db = getDb()
-    await abandonPendingModelCalls(db)
     const done = {
       latencyMs: Date.now() - started,
       promptTokens,
@@ -286,11 +286,8 @@ async function logCall(
       ok: error === null,
       error,
     }
-    if (reservedId) {
-      await db.update(modelCalls).set(done).where(eq(modelCalls.id, reservedId))
-      return
-    }
-    await db
+    if (reservedId) await retryDb(() => db.update(modelCalls).set(done).where(eq(modelCalls.id, reservedId)))
+    else await db
       .insert(modelCalls)
       .values({
         id: crypto.randomUUID(),
@@ -303,6 +300,7 @@ async function logCall(
         ...done,
         createdAt: Date.now(),
       })
+    await abandonPendingModelCalls(db)
   } catch (e) {
     console.error('model_calls log failed', e instanceof Error ? e.message : e)
   }

@@ -5,6 +5,7 @@ import { utcDayStart } from '@/lib/limits'
 import { generateConceptItems } from '@/server/helpers'
 import { liveConcept } from '@/server/live-concept'
 import { claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
+import { retryDb } from '@/server/db-retry'
 import { assertWithinCompanyCap, COMPANY_CAP_MESSAGE } from '@/server/model-cap'
 
 export const ITEMS_PER_CONCEPT = 6
@@ -22,8 +23,8 @@ export async function processConcept(db: Db, conceptId: string): Promise<void> {
   // Stop renewal before settling, and compare against the last heartbeat we wrote.
   const settle = async (set: Partial<typeof concepts.$inferInsert>) => {
     await heartbeat.stop()
-    await db.update(concepts).set(set).where(heartbeat.owned())
-      .then(() => {}, (e) => console.error('concept status write failed', e))
+    await retryDb(() => db.update(concepts).set(set).where(heartbeat.owned()))
+      .catch((e) => console.error('concept status write failed', e))
   }
   try {
     const [row] = await db.select({ concept: concepts, topic: topics }).from(concepts)

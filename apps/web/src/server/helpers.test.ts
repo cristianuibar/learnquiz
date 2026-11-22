@@ -25,17 +25,30 @@ const ensure = async () => {
   const [topic] = await db.select().from(topics)
   return ensureConceptItems(db, 'u1', concept, topic, { targetDifficulty: 3 })
 }
+type Fault = { when: (sql: string, params: unknown[]) => boolean; after?: boolean }
+let fault: Fault | null = null
+const heartbeatWrite = (sql: string) => sql.startsWith('update "concepts" set "gen_started_at"')
+const statusWrite = (status: string) => (sql: string, params: unknown[]) => sql.startsWith('update "concepts" set "gen_status"') && params[0] === status
+const reservationWrite = (sql: string) => sql.startsWith('update "model_calls" set "latency_ms"')
+const pendingCalls = () => raw.prepare("SELECT COUNT(*) AS n FROM model_calls WHERE error = 'pending'").get()
 const abandoned = () => raw.prepare("UPDATE concepts SET gen_status = 'generating', gen_started_at = ?").run(Date.now() - 100_000)
 
 beforeAll(() => {
   raw = new DatabaseSync(':memory:')
   for (const file of readdirSync('drizzle').filter((f) => f.endsWith('.sql')).sort()) raw.exec(readFileSync(`drizzle/${file}`, 'utf8').replaceAll('--> statement-breakpoint', ''))
-  const run = (sql: string, params: unknown[], method: string) => {
+  const execute = (sql: string, params: unknown[], method: string) => {
     const stmt = raw.prepare(sql)
     stmt.setReturnArrays(true)
     const args = params as (string | number | null)[]
     if (method === 'run') { stmt.run(...args); return { rows: [] } }
     return { rows: (method === 'get' ? stmt.get(...args) : stmt.all(...args)) as never }
+  }
+  const run = (sql: string, params: unknown[], method: string) => {
+    const failing = fault?.when(sql, params) ? fault : null
+    if (failing && !failing.after) throw new Error('D1_ERROR: Network connection lost.')
+    const result = execute(sql, params, method)
+    if (failing) throw new Error('D1_ERROR: Network connection lost.')
+    return result
   }
   holder.db = drizzle(async (sql, params, method) => run(sql, params, method), async (batch) => batch.map((q) => run(q.sql, q.params, q.method)))
 })
@@ -45,6 +58,7 @@ beforeEach(() => {
     INSERT INTO topics (id, learner_id, title, status, created_at) VALUES ('t1', 'u1', 'Algebra', 'ready', 1);
     INSERT INTO units (id, topic_id, "order", name) VALUES ('un1', 't1', 0, 'Basics');
     INSERT INTO concepts (id, topic_id, unit_id, "order", name, summary) VALUES ('c1', 't1', 'un1', 0, 'Variables', '');`)
+  fault = null
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-11-05T12:00:00Z'))
   fetchModel.mockReset().mockImplementation(async (_url, init) => reply(init))
@@ -122,5 +136,55 @@ it('stops an old writer from storing items or releasing a replacement claim', as
   await expect(ensure()).rejects.toThrow('claim was replaced')
   expect(state()).toEqual({ gen_status: 'generating', gen_started_at: Date.now() + 10_000 })
   expect(raw.prepare('SELECT COUNT(*) AS n FROM items').get()).toEqual({ n: 0 })
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each([
+  ['a heartbeat write fails', heartbeatWrite, false],
+  ['a heartbeat write commits but its reply is lost', heartbeatWrite, true],
+  ['the claim write commits but its reply is lost', statusWrite('generating'), true],
+  ['the claim release fails', statusWrite('ready'), false],
+  ['a reservation update fails', reservationWrite, false],
+] as const)('finishes and releases a generation it still owns when %s once', async (_, when, after) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  fetchModel.mockImplementation(async (_url, init) => {
+    await new Promise((r) => setTimeout(r, 60_000))
+    return reply(init)
+  })
+  let fired = false
+  fault = { when: (sql, params) => !fired && (fired = when(sql, params)), after }
+  const writer = ensure()
+  await vi.advanceTimersByTimeAsync(30_000)
+  const joiner = ensure()
+  await vi.advanceTimersByTimeAsync(130_000)
+  const [written, joined] = await Promise.all([writer, joiner])
+  expect(fired).toBe(true)
+  expect(written).toHaveLength(3)
+  expect(joined.map((i) => i.id).sort()).toEqual(written.map((i) => i.id).sort())
+  expect(fetchModel).toHaveBeenCalledTimes(2)
+  expect(state()).toEqual({ gen_status: 'ready', gen_started_at: null })
+  expect(pendingCalls()).toEqual({ n: 0 })
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('keeps heartbeating after a database outage outlasts the retries of interval renewals', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let outage = false
+  fetchModel.mockImplementation(async (_url, init) => {
+    if (JSON.parse(init!.body as string).response_format.json_schema.name === 'item_batch') {
+      outage = true
+      await new Promise((r) => setTimeout(r, 60_000))
+      outage = false
+    }
+    return reply(init)
+  })
+  fault = { when: (sql) => outage && heartbeatWrite(sql) }
+  const writer = ensure()
+  await vi.advanceTimersByTimeAsync(61_000)
+  expect(await writer).toHaveLength(3)
+  expect(error).toHaveBeenCalledWith('concept heartbeat failed', expect.anything())
+  expect(state()).toEqual({ gen_status: 'ready', gen_started_at: null })
+  expect(pendingCalls()).toEqual({ n: 0 })
   expect(vi.getTimerCount()).toBe(0)
 })

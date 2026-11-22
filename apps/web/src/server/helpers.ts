@@ -8,6 +8,7 @@ import { liveConcept } from '@/server/live-concept'
 import { notFlaggedBy } from '@/server/topic-access'
 import { assertWithinDailyCap } from '@/server/model-cap'
 import { claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
+import { retryDb } from '@/server/db-retry'
 
 // Server-only helpers shared by the server-function files. They live apart from them so no server-only import reaches the client bundle.
 
@@ -103,10 +104,7 @@ export async function ensureConceptItems(
     // Release only our own claim; a failed release must not mask the generation's error.
     if (heartbeat) {
       await heartbeat.stop()
-      await db
-        .update(concepts)
-        .set({ genStatus: 'ready', genStartedAt: null })
-        .where(heartbeat.owned())
+      await retryDb(() => db.update(concepts).set({ genStatus: 'ready', genStartedAt: null }).where(heartbeat.owned()))
         .catch((e) => console.error('concept claim release failed', e))
     }
   }
