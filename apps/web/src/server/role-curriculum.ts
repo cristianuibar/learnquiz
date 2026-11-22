@@ -8,7 +8,7 @@ import { curriculumPrompt } from '@/lib/llm/prompts'
 import { curriculumSkeletonSchema, type CurriculumSkeleton } from '@/lib/llm/schemas'
 import { curriculumSize } from '@/lib/curriculum/size'
 import { MAX_SOURCE_TEXT_CHARS } from '@/lib/limits'
-import { drainConceptQueue, STALE_CLAIM_MS } from '@/server/concept-gen'
+import { drainConceptQueue } from '@/server/concept-gen'
 import { drainsOnRequest, runInBackground } from '@/server/env'
 import { chunks, httpError } from '@/server/helpers'
 import { assertWithinCompanyCap, assertWithinDailyCap } from '@/server/model-cap'
@@ -56,8 +56,9 @@ async function publishRoleCurriculum(db: Db, topicId: string, claimAt: number, v
 }
 
 // A build claim outlives its request only when the request died mid call; claims from before the timestamp count as stale.
+const STALE_BUILD_MS = 10 * 60 * 1000
 const staleBuild = (now: number) =>
-  and(eq(topics.status, 'generating'), or(isNull(topics.genStartedAt), lt(topics.genStartedAt, now - STALE_CLAIM_MS)))
+  and(eq(topics.status, 'generating'), or(isNull(topics.genStartedAt), lt(topics.genStartedAt, now - STALE_BUILD_MS)))
 
 // Marks an abandoned build failed so the role can be rebuilt and take documents again; without a topicId, releases every stale role build.
 export async function releaseStaleBuild(db: Db, topicId?: string): Promise<boolean> {
