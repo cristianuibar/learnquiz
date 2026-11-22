@@ -47,7 +47,7 @@ const answerModel = async (_url: unknown, init?: RequestInit) => {
 }
 let raw: DatabaseSync
 // One-shot hook: runs just before the next SQL statement that starts with the given prefix.
-let beforeSql: { prefix: string; fn: () => void } | null = null
+let beforeSql: { prefix: string; params?: string; fn: () => void } | null = null
 const one = (sql: string, ...args: (string | number)[]) => raw.prepare(sql).get(...args) as Record<string, unknown>
 const states = () => raw.prepare('SELECT id, gen_status, gen_error FROM concepts WHERE topic_id = ? ORDER BY id').all('co-topic') as { id: string; gen_status: string; gen_error: string | null }[]
 const drainAll = async () => { while (await drainConceptQueue()) { /* until idle */ } }
@@ -59,7 +59,7 @@ beforeAll(() => {
   }
   const run = (sql: string, params: unknown[], method: string) => {
     if (params.length > 100) throw new Error(`D1_ERROR: too many SQL variables (${params.length} > 100)`)
-    if (beforeSql && sql.startsWith(beforeSql.prefix)) { const { fn } = beforeSql; beforeSql = null; fn() }
+    if (beforeSql && sql.startsWith(beforeSql.prefix) && (!beforeSql.params || params.includes(beforeSql.params))) { const { fn } = beforeSql; beforeSql = null; fn() }
     const stmt = raw.prepare(sql)
     stmt.setReturnArrays(true)
     const args = params as (string | number | null)[]
@@ -189,9 +189,16 @@ it('resolves a drain whose claim write throws only after the other claimed conce
     if (requestedSchema(init!.body).name === 'self_check') done++
     return reply
   })
-  // The first claim write (c00) throws.
-  beforeSql = { prefix: 'update "concepts"', fn: () => { throw new Error('D1_ERROR: claim failed') } }
-  await expect(drainConceptQueue()).resolves.toBe(3)
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+  // Every claim write for c00 throws, through all of its retries.
+  const failClaim = () => {
+    beforeSql = { prefix: 'update "concepts"', params: 'c00', fn: () => { failClaim(); throw new Error('D1_ERROR: claim failed') } }
+  }
+  failClaim()
+  const drain = drainConceptQueue()
+  await vi.advanceTimersByTimeAsync(10_000)
+  beforeSql = null
+  await expect(drain).resolves.toBe(3)
   expect(done).toBe(2)
   expect(states().map((c) => c.gen_status)).toEqual(['pending', 'ready', 'ready'])
   expect(error).toHaveBeenCalled()
