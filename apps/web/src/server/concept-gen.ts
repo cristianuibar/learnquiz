@@ -5,12 +5,11 @@ import { utcDayStart } from '@/lib/limits'
 import { hasModel } from '@/lib/llm/client'
 import { generateConceptItems } from '@/server/helpers'
 import { liveConcept } from '@/server/live-concept'
-import { claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
+import { CALL_GRACE_MS, claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
 import { retryDb } from '@/server/db-retry'
 import { assertWithinCompanyCap, COMPANY_CAP_MESSAGE } from '@/server/model-cap'
 
 export const ITEMS_PER_CONCEPT = 6
-const CALL_GRACE_MS = 30_000
 
 const activeItems = async (db: Db, conceptId: string) =>
   (await db.select({ n: count() }).from(items).where(and(eq(items.conceptId, conceptId), eq(items.status, 'active'))))[0]?.n ?? 0
@@ -18,9 +17,9 @@ const activeItems = async (db: Db, conceptId: string) =>
 // Generates the shared questions of one company concept. The concept row is the queue message:
 // one atomic claim lets overlapping drains and retries skip work another invocation owns.
 export async function processConcept(db: Db, conceptId: string): Promise<void> {
-  const claimAt = await claimConcept(db, conceptId, 'pending')
-  if (claimAt === null) return
-  const heartbeat = heartbeatClaim(db, conceptId, claimAt)
+  const claimToken = await claimConcept(db, conceptId, 'pending')
+  if (claimToken === null) return
+  const heartbeat = heartbeatClaim(db, conceptId, claimToken)
   // Stop renewal before settling, and compare against the last heartbeat we wrote.
   const settle = async (set: Partial<typeof concepts.$inferInsert>) => {
     await heartbeat.stop()

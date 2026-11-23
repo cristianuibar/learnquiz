@@ -7,7 +7,7 @@ import { ItemBatch, ItemPayload, SelfCheck } from '@/lib/llm/schemas'
 import { liveConcept } from '@/server/live-concept'
 import { notFlaggedBy } from '@/server/topic-access'
 import { assertWithinDailyCap } from '@/server/model-cap'
-import { claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
+import { CALL_GRACE_MS, claimConcept, heartbeatClaim, STALE_CLAIM_MS } from '@/server/claim-heartbeat'
 import { retryDb } from '@/server/db-retry'
 
 // Server-only helpers shared by the server-function files. They live apart from them so no server-only import reaches the client bundle.
@@ -44,7 +44,6 @@ export const asItem = (r: typeof items.$inferSelect): StoredItem => ({
 })
 
 const JOIN_POLL_MS = 1000
-const JOIN_MAX_WAIT_MS = 120_000
 
 // Returns the concept's active items, generating a batch first when fewer than 6 exist. The caller has checked that the learner owns the topic.
 export async function ensureConceptItems(
@@ -68,25 +67,24 @@ export async function ensureConceptItems(
   // A capped caller never claims: a claim it then refuses would make a concurrent caller join a generation that never runs.
   const capError = await assertWithinDailyCap(db, learnerId).then(() => null, (e: unknown) => e)
   // One generation per concept: an atomic claim on the row; a concurrent caller joins the in-flight one.
-  let claimAt = capError ? null : await claimConcept(db, concept.id, 'ready')
-  if (claimAt === null) {
+  let claimToken = capError ? null : await claimConcept(db, concept.id, 'ready')
+  if (claimToken === null) {
     // A refused claim on a dead concept must not fall through to generating unclaimed.
     const [dead] = await db.select({ id: concepts.id }).from(concepts).where(and(eq(concepts.id, concept.id), sql`not (${liveConcept()})`))
     if (dead) return existing.map(asItem)
     const status = async () => (await db.select({ s: concepts.genStatus, startedAt: concepts.genStartedAt }).from(concepts).where(eq(concepts.id, concept.id)))[0]
     let current = await status()
     if (current?.s === 'generating') {
-      const deadline = Date.now() + JOIN_MAX_WAIT_MS
-      while (current?.s === 'generating' && Date.now() < deadline) {
+      while (current?.s === 'generating') {
         if ((current.startedAt ?? 0) < Date.now() - STALE_CLAIM_MS) {
           if (capError) throw capError
-          claimAt = await claimConcept(db, concept.id, 'ready')
-          if (claimAt !== null) break
+          claimToken = await claimConcept(db, concept.id, 'ready')
+          if (claimToken !== null) break
         }
         await new Promise((r) => setTimeout(r, JOIN_POLL_MS))
         current = await status()
       }
-      if (claimAt === null) {
+      if (claimToken === null) {
         const stored = await db.select().from(items)
           .where(and(eq(items.conceptId, concept.id), eq(items.topicId, topic.id), eq(items.status, 'active'), notFlaggedBy(db, learnerId)))
           .orderBy(desc(items.createdAt))
@@ -94,11 +92,11 @@ export async function ensureConceptItems(
       }
     }
   }
-  const heartbeat = claimAt === null ? null : heartbeatClaim(db, concept.id, claimAt)
+  const heartbeat = claimToken === null ? null : heartbeatClaim(db, concept.id, claimToken)
   try {
     if (capError) throw capError
     const avoidStems = existing.slice(0, 3).map((r) => (JSON.parse(r.payloadJson) as ItemPayload).stem)
-    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId, heartbeat: heartbeat ? () => heartbeat.renew() : undefined })
+    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId, heartbeat: heartbeat ? () => heartbeat.renew() : undefined, holdCall: heartbeat ? (timeoutMs) => heartbeat.renew(timeoutMs + CALL_GRACE_MS) : undefined })
     return [...existing.map(asItem), ...generated]
   } finally {
     // Release only our own claim; a failed release must not mask the generation's error.

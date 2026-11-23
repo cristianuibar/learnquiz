@@ -9,6 +9,7 @@ export const ABANDONED_CALL_MS = 300_000
 export async function abandonPendingModelCalls(db: Db, now = Date.now()): Promise<void> {
   await db.update(modelCalls).set({ ok: false, error: 'abandoned' })
     .where(and(eq(modelCalls.ok, false), eq(modelCalls.error, 'pending'), lt(modelCalls.createdAt, now - ABANDONED_CALL_MS)))
+    .then(() => {}, (e) => console.error('abandoned model call sweep failed', e))
 }
 
 // Guests (anonymous users) get the low cap; only a user row with isAnonymous false gets the account cap.

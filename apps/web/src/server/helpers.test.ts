@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { getDb } from '@/db'
 import { concepts, topics } from '@/db/schema'
 import { requestedSchema } from '@/lib/llm/test-request'
+import { releaseStaleClaims } from './claim-heartbeat'
 import { ensureConceptItems } from './helpers'
 
 // Real claim/generation/client SQL; only the Worker binding and provider HTTP are replaced.
@@ -131,11 +132,12 @@ it('takes over when the writer stops heartbeating during a join', async () => {
 
 it('stops an old writer from storing items or releasing a replacement claim', async () => {
   fetchModel.mockImplementation(async (_url, init) => {
-    raw.prepare("UPDATE concepts SET gen_started_at = ? WHERE id = 'c1'").run(Date.now() + 10_000)
+    raw.prepare("UPDATE concepts SET gen_token = 'replacement' WHERE id = 'c1'").run()
     return reply(init)
   })
   await expect(ensure()).rejects.toThrow('claim was replaced')
-  expect(state()).toEqual({ gen_status: 'generating', gen_started_at: Date.now() + 10_000 })
+  expect(state().gen_status).toBe('generating')
+  expect(raw.prepare("SELECT gen_token FROM concepts WHERE id = 'c1'").get()).toEqual({ gen_token: 'replacement' })
   expect(raw.prepare('SELECT COUNT(*) AS n FROM items').get()).toEqual({ n: 0 })
   expect(vi.getTimerCount()).toBe(0)
 })
@@ -188,4 +190,41 @@ it('keeps heartbeating after a database outage outlasts the retries of interval 
   expect(state()).toEqual({ gen_status: 'ready', gen_started_at: null })
   expect(pendingCalls()).toEqual({ n: 0 })
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('lets an early joiner outwait two 110-second calls and a delayed heartbeat timer without replacing the writer', async () => {
+  vi.spyOn(globalThis, 'setInterval').mockReturnValue(0 as never)
+  fetchModel.mockImplementation(async (_url, init) => {
+    await new Promise((r) => setTimeout(r, 110_000))
+    return reply(init)
+  })
+  const writer = ensure()
+  const joiner = ensure()
+  await vi.advanceTimersByTimeAsync(95_000)
+  const retry = ensure()
+  await vi.advanceTimersByTimeAsync(130_000)
+  const [written, joined, retried] = await Promise.all([writer, joiner, retry])
+  expect(fetchModel).toHaveBeenCalledTimes(2)
+  expect(joined.map((i) => i.id).sort()).toEqual(written.map((i) => i.id).sort())
+  expect(retried.map((i) => i.id).sort()).toEqual(written.map((i) => i.id).sort())
+})
+
+it('releases a personal claim nobody is waiting on, and leaves live and company claims alone', async () => {
+  raw.exec(`INSERT INTO topics (id, learner_id, title, status, created_at, org_id) VALUES ('t2', 'u1', 'Co', 'ready', 1, 'org1');
+    INSERT INTO units (id, topic_id, "order", name) VALUES ('un2', 't2', 0, 'Basics');
+    INSERT INTO concepts (id, topic_id, unit_id, "order", name, summary) VALUES ('c2', 't2', 'un2', 0, 'Co', '');`)
+  abandoned()
+  raw.prepare("UPDATE concepts SET gen_status = 'generating', gen_started_at = ? WHERE id = 'c2'").run(Date.now() - 100_000)
+  await releaseStaleClaims(getDb())
+  expect(state()).toEqual({ gen_status: 'ready', gen_started_at: null })
+  expect(raw.prepare("SELECT gen_status FROM concepts WHERE id = 'c2'").get()).toEqual({ gen_status: 'generating' })
+  raw.prepare("UPDATE concepts SET gen_status = 'generating', gen_started_at = ? WHERE id = 'c1'").run(Date.now() - 10_000)
+  await releaseStaleClaims(getDb())
+  expect(state().gen_status).toBe('generating')
+})
+
+it('still generates when the orphaned-reservation sweep fails', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  fault = { when: (sql) => sql.startsWith('update "model_calls" set "ok"') }
+  expect(await ensure()).toHaveLength(3)
 })
