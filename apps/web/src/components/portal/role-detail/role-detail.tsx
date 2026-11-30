@@ -70,10 +70,14 @@ export function RoleDetail({ detail, readOnly }: { detail: RoleDetailData; readO
 
   // Replace is disabled until the hook settles, so focus waits for the card to be idle again.
   // A paused built role offers no Replace on a readable document, so focus falls back to the Documents heading.
+  // Focus moves only if it is still on Cancel upload or dropped with its row, not where the user tabbed during the reload.
   useLayoutEffect(() => {
     if (!focusId || busy) return
-    const target = document.getElementById(focusId) ?? document.getElementById('rd-documents-h')
-    target?.focus()
+    const active = document.activeElement
+    if (!active || active === document.body || active.id === 'rd-cancel-upload') {
+      const target = document.getElementById(focusId) ?? document.getElementById('rd-documents-h')
+      target?.focus()
+    }
     setFocusId('')
   }, [focusId, busy])
 
