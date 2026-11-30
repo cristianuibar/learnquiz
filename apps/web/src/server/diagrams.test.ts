@@ -79,6 +79,14 @@ const storeDiagram = (conceptId: string) => {
   raw.prepare('UPDATE concepts SET image_key = ?, image_alt = ? WHERE id = ?').run(`concepts/${conceptId}/diagram.png`, 'Dispatch an order', conceptId)
 }
 
+// Answers one question on the procedure concept: a cloze is graded locally; a short answer whose grading fails is revealed ungraded.
+const answerProcedure = async (format: 'cloze' | 'short') => {
+  const payload = { format, stem: 'First check ____.', options: [], accepted_answers: ['stock'], model_answer: 'Check stock first.', explanation: 'Check before packing.', difficulty: 1, source_quote: null }
+  raw.prepare('INSERT INTO items (id, concept_id, topic_id, format, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(`item-${format}`, 'procedure', 'topic', format, JSON.stringify(payload), 1)
+  raw.prepare('INSERT INTO sessions (id, learner_id, topic_id, kind, item_ids_json, plan_json, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(`session-${format}`, 'learner', 'topic', 'session', JSON.stringify([`item-${format}`]), JSON.stringify({ position: 0, answered: false, reinserted: [], reasons: { closers: 0 } }), 1)
+  return answerItem({ data: { sessionId: `session-${format}`, itemId: `item-${format}`, answer: { text: 'stock' }, confidence: 'sure', responseMs: 100 } })
+}
+
 // A mapped image model no longer turns generation on.
 it('never generates a diagram for the topic owner and reports it unavailable', async () => {
   boundary.env.JOB_MODELS = JSON.stringify({ image: { provider: 'baseten', model: 'image-model' } })
@@ -101,11 +109,17 @@ it('serves a stored diagram to its owner and keeps it on Path and reveal', async
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(png)
   const path = await getTopicPath({ data: { topicId: 'topic' } })
   expect(path.units[0].concepts[0]).toMatchObject({ visual: true })
-  raw.prepare('INSERT INTO items (id, concept_id, topic_id, format, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('item', 'procedure', 'topic', 'cloze', JSON.stringify({ format: 'cloze', stem: 'First check ____.', options: [], accepted_answers: ['stock'], explanation: 'Check before packing.', difficulty: 1, source_quote: null }), 1)
-  raw.prepare('INSERT INTO sessions (id, learner_id, topic_id, kind, item_ids_json, plan_json, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('session', 'learner', 'topic', 'session', '["item"]', JSON.stringify({ position: 0, answered: false, reinserted: [], reasons: { closers: 0 } }), 1)
-  const reveal = await answerItem({ data: { sessionId: 'session', itemId: 'item', answer: { text: 'stock' }, confidence: 'sure', responseMs: 100 } })
-  expect(reveal).toMatchObject({ correct: true, diagramConceptId: 'procedure' })
+  expect(await answerProcedure('cloze')).toMatchObject({ correct: true, diagramConceptId: 'procedure' })
   expect(fetchModel).not.toHaveBeenCalled()
+})
+
+// A visual concept with no stored image offers no diagram on the reveal, graded or ungraded.
+it.each(['cloze', 'short'] as const)('offers no diagram on a %s reveal while the visual concept has no stored image', async (format) => {
+  fetchModel.mockRejectedValue(new Error('grading unavailable'))
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const reveal = await answerProcedure(format)
+  expect(reveal).toMatchObject({ state: format === 'cloze' ? 'A' : 'ungraded', diagramConceptId: null })
+  expect(boundary.env.MEDIA.put).not.toHaveBeenCalled()
 })
 
 it.each([null, 'other-learner'])('refuses a stored diagram and its media to %s', async (learnerId) => {
