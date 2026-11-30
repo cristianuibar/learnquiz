@@ -582,7 +582,7 @@ function buildReveal(session: SessionRow, item: typeof items.$inferSelect, conce
   const state = answerState(r.correct, r.detail, r.confidence)
   return {
     attemptId: r.attemptId,
-    diagramConceptId: concept.visual ? concept.id : null,
+    diagramConceptId: concept.imageKey ? concept.id : null,
     state,
     correct: r.correct,
     xp: xpFor({ correct: r.correct, kind: session.kind }),
@@ -730,7 +730,7 @@ export const answerItem = createServerFn({ method: 'POST' })
           .returning({ id: sessions.id })
         if (!kept) throw await dropped()
         return {
-          attemptId: null, diagramConceptId: concept.visual ? concept.id : null, state: 'ungraded', correct: false, score: null,
+          attemptId: null, diagramConceptId: concept.imageKey ? concept.id : null, state: 'ungraded', correct: false, score: null,
           xp: 0, critical: concept.critical, correctOptionIds: null, sourceVersion: item.sourceVersion, detail: null,
           feedback: `${capped ? 'Daily grading limit reached; back tomorrow. ' : ''}Compare your answer with the model answer. Your learning progress has not changed.`,
           missingPoints: [], correctAnswer: payload.model_answer, chosenFeedback: null,
