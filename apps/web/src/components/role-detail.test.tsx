@@ -562,6 +562,24 @@ it('swaps the uploading row for the new document, announces it and moves focus t
   expect(document.activeElement).toBe(button('Replace sop'))
 })
 
+it('moves focus to the Documents heading when a repaired scan on a paused built role offers no Replace', async () => {
+  vi.stubGlobal('XMLHttpRequest', FakeXhr)
+  FakeXhr.instances = []
+  const { container, button } = await mount(makeDetail({ status: 'ready', generationPaused: true, documents: [pdf, failed] }))
+  await act(async () => { button('Replace file Scanned SOP')!.click() })
+  await pickFile(container, new File(['%PDF'], 'scanned-sop.pdf', { type: 'application/pdf' }))
+  button('Cancel upload')!.focus()
+  vi.mocked(getRoleDetail).mockResolvedValue(makeDetail({ status: 'ready', generationPaused: true, documents: [pdf, { ...pdf, id: 'new3', title: 'Scanned SOP', version: 1 }] }) as never)
+  const xhr = FakeXhr.instances[0]!
+  xhr.status = 200
+  xhr.responseText = JSON.stringify({ sourceId: 'new3', topicId: 't1', r2Key: 'k', chars: 10, version: 1 })
+  await act(async () => { await xhr.onload!() })
+  await vi.waitFor(() => expect(container.querySelector('[role="progressbar"]')).toBeNull())
+  expect(statusText(container)).toBe('scanned-sop.pdf uploaded. 2 documents ready.')
+  expect(button('Replace Scanned SOP')).toBeUndefined()
+  expect(document.activeElement).toBe(container.querySelector('#rd-documents-h'))
+})
+
 it('explains the shared text and PDF limit without trimming over-limit pasted text', async () => {
   const { container, button } = await mount(makeDetail({ documents: [pdf] }))
   await act(async () => { button('Paste text')!.click() })
