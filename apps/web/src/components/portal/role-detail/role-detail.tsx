@@ -69,9 +69,11 @@ export function RoleDetail({ detail, readOnly }: { detail: RoleDetailData; readO
   }, [finished, documents])
 
   // Replace is disabled until the hook settles, so focus waits for the card to be idle again.
+  // A paused built role offers no Replace on a readable document, so focus falls back to the Documents heading.
   useLayoutEffect(() => {
     if (!focusId || busy) return
-    document.getElementById(focusId)?.focus()
+    const target = document.getElementById(focusId) ?? document.getElementById('rd-documents-h')
+    target?.focus()
     setFocusId('')
   }, [focusId, busy])
 
