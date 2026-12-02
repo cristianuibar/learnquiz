@@ -12,3 +12,8 @@ the project root (`../IDEA.md`, `../AGENTS.md`, `../context/spec/SPEC.md`, `../c
 - Every model call goes through `apps/web/src/lib/llm/client.ts` and is logged to `model_calls`.
 - Commit explicit paths only. Work on branches; keep `main` clean.
 - Never commit secrets, `.env` or `.dev.vars` files.
+
+## Testing
+
+- Never write unit tests after you write code.
+- Highly prefer E2E tests as the sole testing mechanism. Use them to verify complex features work. At the end of E2E tests, produce a verifiable and repeatable artifact.
