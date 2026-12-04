@@ -7,3 +7,5 @@ allowBuilds:
   lightningcss: true
   sharp: true
   workerd: true
+overrides:
+  'ws@>=8.0.0 <8.23.0': ^8.23.1
