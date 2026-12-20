@@ -58,7 +58,11 @@ async function roleSummaries(orgId: string) {
       .groupBy(memberRoleAssignments.jobRoleId),
     db.select({ id: sources.topicId, n: count() }).from(sources).innerJoin(topics, eq(topics.id, sources.topicId)).where(and(eq(topics.orgId, orgId), isNull(sources.retiredAt), isNull(sources.deletedAt))).groupBy(sources.topicId),
     db.select({ id: concepts.topicId, total: count(), ready: sql<number>`coalesce(sum(${concepts.genStatus} = 'ready'), 0)`, busy: sql<number>`coalesce(sum(${concepts.genStatus} in ('pending', 'generating')), 0)`, failed: sql<number>`coalesce(sum(${concepts.genStatus} = 'failed'), 0)` })
-      .from(concepts).innerJoin(topics, eq(topics.id, concepts.topicId)).where(and(eq(topics.orgId, orgId), liveConcept())).groupBy(concepts.topicId),
+      .from(concepts)
+      .innerJoin(topics, eq(topics.id, concepts.topicId))
+      .innerJoin(jobRoles, eq(jobRoles.id, topics.jobRoleId))
+      .where(and(eq(jobRoles.orgId, orgId), eq(jobRoles.status, 'active'), liveConcept()))
+      .groupBy(concepts.topicId),
   ])
   const peopleBy = new Map(people.map((r) => [r.id, r.n]))
   const documentsBy = new Map(documents.map((r) => [r.id, r.n]))
