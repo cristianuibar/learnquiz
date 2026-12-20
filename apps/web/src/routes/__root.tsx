@@ -42,7 +42,7 @@ export const Route = createRootRoute({
         name: 'viewport',
         content: 'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
       },
-      { name: 'theme-color', content: learnerAccent(loaderData?.branding?.accent, matches.at(-1)?.pathname) ?? '#0E5A73' },
+      { name: 'theme-color', content: learnerAccent(loaderData?.branding?.accent, matches.at(-1)?.fullPath) ?? '#0E5A73' },
       { name: 'mobile-web-app-capable', content: 'yes' },
       { name: 'apple-mobile-web-app-capable', content: 'yes' },
       { name: 'apple-mobile-web-app-title', content: 'Learn Quiz' },
@@ -111,7 +111,8 @@ const THEME_SCRIPT = "try{var t=localStorage.getItem('lq-theme');if(t==='light'|
 
 function RootDocument({ children }: { children: React.ReactNode }) {
   const data = Route.useLoaderData()
-  const accent = learnerAccent(data?.branding?.accent, useLocation().pathname)
+  const fullPath = useRouterState({ select: (s) => s.matches.at(-1)?.fullPath })
+  const accent = learnerAccent(data?.branding?.accent, fullPath)
   const css = accent ? brandCss(accent) : ''
   return (
     <html lang="en" suppressHydrationWarning>
