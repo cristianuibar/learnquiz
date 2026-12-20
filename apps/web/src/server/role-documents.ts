@@ -90,7 +90,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
       eq(sources.topicId, topic.id), ne(sources.id, source.id), eq(sources.status, 'ready'), isNull(sources.retiredAt), isNull(sources.deletedAt),
     )))
     // Misconceptions were drawn from the old text and may contradict the other document.
-    const requeue = { misconceptionsJson: '[]', genStatus: 'pending' as const, genStartedAt: null, genError: null }
+    const requeue = { misconceptionsJson: '[]', genStatus: 'pending' as const, genStartedAt: null, genToken: null, genError: null }
     // An alternate document may be retired or replaced between the read and the write; then read again and pick anew.
     for (let attempt = 1; ; attempt++) {
       const { covered: cited, read } = await citedConcepts(topic.id, source.id)
@@ -113,7 +113,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
         db.update(items).set({ status: 'retired' }).where(and(eq(items.sourceId, source.id), inArray(items.status, LIVE), retiredHere)),
         ...moved.map((c) => db.update(concepts).set({ ...requeue, sourceId: c.other!.id, sourceQuote: c.quote })
           .where(and(eq(concepts.id, c.concept.id), eq(concepts.sourceId, source.id), retiredHere))),
-        db.update(concepts).set({ genStatus: 'failed', genError: 'The document behind this concept was retired', genStartedAt: null })
+        db.update(concepts).set({ genStatus: 'failed', genError: 'The document behind this concept was retired', genStartedAt: null, genToken: null })
           .where(and(eq(concepts.sourceId, source.id), retiredHere)),
       ])
       if (retired.length) {

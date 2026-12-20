@@ -1,6 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
-import { and, asc, count, desc, eq, exists, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
-import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
+import { and, asc, count, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { getDb, type Db } from '@/db'
 import { member } from '@/db/auth-schema'
@@ -18,7 +17,7 @@ import { gradePrompt } from '@/lib/llm/prompts'
 import { Grade, type ItemPayload } from '@/lib/llm/schemas'
 import { plural } from '@/lib/utils'
 import { dueCount, gradesShortAnswers } from '@/server/due'
-import { asItem, chunks, ensureConceptItems, httpError, targetFor } from '@/server/helpers'
+import { asItem, chunks, ensureConceptItems, httpError, insertIf, targetFor } from '@/server/helpers'
 import { liveConcept } from '@/server/live-concept'
 import { basicsUnits, unitMastery } from '@/server/mastery'
 import { requireLearnerId } from '@/server/session'
@@ -57,15 +56,6 @@ const batch = (db: Db, stmts: Stmt[]) => db.batch(stmts as [Stmt, ...Stmt[]])
 // The longest grading call (the model client's 120 s timeout) plus slack.
 const CLAIM_TTL = 150_000
 const ROLE_UNGRADED = Symbol('role topic')
-
-// INSERT ... SELECT of one row that is written only while `when` holds. Every column must be set.
-function insertIf<T extends SQLiteTable>(db: Db, table: T, when: SQL, row: T['$inferInsert']) {
-  const values = Object.entries(getTableColumns(table)).map(([key, col]) => {
-    const value = (row as Record<string, unknown>)[key] ?? null
-    return sql`${value === null ? null : col.mapToDriverValue(value)}`
-  })
-  return db.insert(table).select(sql`select ${sql.join(values, sql`, `)} where ${when}`)
-}
 
 async function ownedTopic(db: Db, learnerId: string, topicId: string) {
   const [topic] = await db
