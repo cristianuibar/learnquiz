@@ -444,6 +444,20 @@ it('retiring repoints concepts another document covers and fails the orphans, wi
   expect(state.background).toHaveLength(0)
 })
 
+it('retires a document with 45 distinct alternates within the D1 parameter limit', async () => {
+  seedShared()
+  const document = sqlite.prepare("INSERT INTO sources (id, topic_id, kind, title, body_text, status, created_at) VALUES (?, 'topic-role-a', 'text', ?, ?, 'ready', 4)")
+  const concept = sqlite.prepare("INSERT INTO concepts (id, topic_id, unit_id, `order`, name, summary, source_id, source_quote, gen_status) VALUES (?, 'topic-role-a', 'unit-1', ?, ?, ?, 'src-1', ?, 'ready')")
+  for (let i = 2; i <= 45; i++) {
+    const quote = `Keep dock ${i} clear.`
+    document.run(`dock-${i}`, `Dock ${i}`, quote)
+    concept.run(`rule-${i}`, i, quote, quote, quote)
+  }
+  await retireRoleDocument({ data: { ...ids, sourceId: 'src-1' } })
+  expect(sqlite.prepare("SELECT retired_at IS NOT NULL AS retired FROM sources WHERE id = 'src-1'").get()).toEqual({ retired: 1 })
+  expect(sqlite.prepare("SELECT count(DISTINCT source_id) AS n FROM concepts WHERE gen_status = 'pending' AND source_id != 'src-1'").get()).toEqual({ n: 45 })
+})
+
 it.each(NO_QUESTIONS)('refuses a retire that would requeue a covered concept while %s is configured, and allows one that only fails orphans', async (_, model) => {
   seedShared()
   state.model = model

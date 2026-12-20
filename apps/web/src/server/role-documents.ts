@@ -97,8 +97,11 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
       const moved = cited.filter((c) => c.other)
       // A covered concept loses its questions and waits for new ones; without the models that generate them none would come.
       if (moved.length && !canGenerateQuestions()) throw httpError(RETIRE_PAUSED, 503)
-      const alternatesLive = [...new Set(moved.map((c) => c.other!.id))]
-        .map((id) => exists(db.select({ one: sql`1` }).from(sources).where(liveSource(id, topic.id))))
+      const alternateIds = [...new Set(moved.map((c) => c.other!.id))]
+      const alternatesLive = eq(db.$count(sources, and(
+        otherDocuments(topic.id, source.id),
+        sql`${sources.id} in (select value from json_each(${JSON.stringify(alternateIds)}))`,
+      )), alternateIds.length)
       // A document added after the read (such as a replacement) may now cover a concept read as an orphan. The read ids
       // are bound as one string, so any number of documents stays within D1's parameter limit.
       const noNewDocument = notExists(db.select({ one: sql`1` }).from(sources)
@@ -106,7 +109,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
       const retiredAt = Date.now()
       const retiredHere = exists(db.select({ one: sql`1` }).from(sources).where(and(eq(sources.id, source.id), eq(sources.retiredAt, retiredAt))))
       const [retired] = await db.batch([
-        db.update(sources).set({ retiredAt }).where(and(liveSource(source.id, topic.id), notGenerating, otherDocument, noNewDocument, ...alternatesLive)).returning({ id: sources.id }),
+        db.update(sources).set({ retiredAt }).where(and(liveSource(source.id, topic.id), notGenerating, otherDocument, noNewDocument, alternatesLive)).returning({ id: sources.id }),
         db.update(items).set({ status: 'retired' }).where(and(eq(items.sourceId, source.id), inArray(items.status, LIVE), retiredHere)),
         ...moved.map((c) => db.update(concepts).set({ ...requeue, sourceId: c.other!.id, sourceQuote: c.quote })
           .where(and(eq(concepts.id, c.concept.id), eq(concepts.sourceId, source.id), retiredHere))),
