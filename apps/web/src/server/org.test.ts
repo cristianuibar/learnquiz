@@ -367,6 +367,8 @@ it('reports a built role whose queued concepts wait on a paused question queue a
   await expectBoth({ conceptsReady: 0, pausedConcepts: 0, preparing: true }, 'Preparing training')
   holder.env.COMPANY_GENERATION_ENABLED = undefined
   await expectBoth({ conceptsReady: 0, pausedConcepts: 1, preparing: false }, 'Training paused')
+  sqlite.prepare('UPDATE topics SET org_id = NULL WHERE id = ?').run(topic)
+  await expectBoth({ conceptsReady: 0, pausedConcepts: 1, preparing: false }, 'Training paused')
   concept.run('c-ready', topic, 'warehouse', 'Scan', '', 'live-doc', 'ready')
   await expectBoth({ conceptsReady: 1, pausedConcepts: 1, preparing: false }, 'Partly ready')
   // Without a question model the queue is paused too.
