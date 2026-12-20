@@ -29,6 +29,7 @@ export function Curriculum({ detail, readOnly, controls, error, announce }: {
   const ready = concepts.filter((c) => c.genStatus === 'ready').length
   const failed = concepts.filter((c) => c.genStatus === 'failed').length
   const running = buildRunning(detail)
+  const complete = total > 0 && ready + failed === total
   const [openById, setOpenById] = useState<Record<string, boolean>>({})
   const [finished, setFinished] = useState(false)
   const bucket = useRef<string | null>(null)
@@ -38,6 +39,7 @@ export function Curriculum({ detail, readOnly, controls, error, announce }: {
 
   useEffect(() => {
     if (running) {
+      setFinished(false)
       wasRunning.current = true
       // Before concepts exist the unit list shows "Finding concepts…"; the first count is announced once they arrive.
       const next = total ? `${total}:${Math.floor(ready / 5)}` : ''
@@ -48,15 +50,17 @@ export function Curriculum({ detail, readOnly, controls, error, announce }: {
     } else if (wasRunning.current) {
       wasRunning.current = false
       bucket.current = null
-      if (total > 0) {
+      if (complete) {
         announceRef.current(`${ready} of ${total} concepts ready. ${failed ? `${plural(failed, 'concept', 'concepts')} failed.` : 'Curriculum ready.'}`)
         setFinished(true)
+      } else if (total > 0) {
+        announceRef.current(`${ready} of ${total} concepts ready`)
       } else {
         // Replace "Finding concepts…" so the live region does not keep claiming a build is running.
         announceRef.current(role.topicStatus === 'failed' ? 'Curriculum build failed. No concepts found.' : '')
       }
     }
-  }, [ready, failed, total, running, role.topicStatus])
+  }, [ready, failed, total, running, complete, role.topicStatus])
 
   const readyText = `${ready} of ${total} concepts ready`
   const stats = `${plural(total, 'concept', 'concepts')} · ${plural(role.liveQuestions, 'live question', 'live questions')} · ${plural(role.criticalQuestions, 'critical question', 'critical questions')}`
@@ -75,7 +79,7 @@ export function Curriculum({ detail, readOnly, controls, error, announce }: {
         {total > 0 && !running && <p className="text-body text-ink-muted">{stats}</p>}
       </div>
       {error}
-      {finished && !readOnly && (
+      {finished && !running && complete && !readOnly && (
         <Banner
           kind="info"
           action={<Button asChild variant="primary"><Link {...links.questions({ role: role.id })}>Review questions</Link></Button>}
