@@ -31,6 +31,8 @@ pass-cli run --env-file /path/to/northwind-references.env -- pnpm seed:northwind
 
 Configure the model provider and credentials as for the local app in `apps/web/.dev.vars`.
 The command also accepts model bindings supplied through the process environment.
+The temporary Worker enables company generation for `--local` only. This leaves
+the app’s company generation setting unchanged.
 An invalid model response, missing scan-mismatch concept, exhausted daily
 limit or database conflict stops the seed rather than substituting a generic
 curriculum. Retry after resolving the cause; a partially created fixture can

@@ -8,6 +8,7 @@ import { getPeople } from '@/server/people'
 import { getProfile } from '@/server/profile'
 import { getQuestionReview } from '@/server/question-review'
 import { retireRoleDocument } from '@/server/role-documents'
+import { northwindVars } from './northwind-vars'
 import { NORTHWIND, seedNorthwind } from './northwind'
 import { requestedSchema } from '@/lib/llm/test-request'
 
@@ -22,7 +23,7 @@ const bindings = vi.hoisted(() => ({ waitUntil: (task: Promise<unknown>) => { ba
   LLM_PROFILE: 'baseten',
   LLM_BASE_URL: 'https://model.test',
   LLM_MODEL: 'muse-spark-1.3',
-  COMPANY_GENERATION_ENABLED: 'true' as string | undefined,
+  COMPANY_GENERATION_ENABLED: undefined as string | undefined,
 } }))
 
 // Only the Worker/request transport and provider HTTP are substituted. The seed,
@@ -132,6 +133,7 @@ const reply = (value: unknown) => Response.json({ choices: [{ message: { content
 const fetchModel = vi.fn<typeof fetch>()
 const shortOnly = new Set<string>()
 beforeEach(() => {
+  bindings.env.COMPANY_GENERATION_ENABLED = northwindVars('--local', {}).COMPANY_GENERATION_ENABLED
   shortOnly.clear()
   raw.exec('SAVEPOINT test')
   request.headers = new Headers()
@@ -180,7 +182,7 @@ async function signIn(email: string, password: string) {
   request.headers = new Headers({ cookie: response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]).join('; ') })
 }
 
-it('seeds the three employee stages through the real SOP pipeline and preserves later progress on rerun', async () => {
+it('seeds the three employee stages locally through the real SOP pipeline and preserves later progress on rerun', async () => {
   const secret = passwords()
   const result = await seedNorthwind({ sopText, ...secret, now })
   expect(result).toMatchObject({ slug: 'northwind-logistics', concepts: 16, daysToProficiency: 6 })
@@ -303,13 +305,9 @@ it('generates no shared questions on a resumed seed while company generation is 
   await Promise.all(background.splice(0))
   shortOnly.clear()
   const calls = fetchModel.mock.calls.length
-  bindings.env.COMPANY_GENERATION_ENABLED = undefined
-  try {
-    await expect(seedNorthwind({ sopText, ...secret, now }))
-      .rejects.toMatchObject({ status: 503, message: 'Company training generation is paused until an official model path exists.' })
-  } finally {
-    bindings.env.COMPANY_GENERATION_ENABLED = 'true'
-  }
+  bindings.env.COMPANY_GENERATION_ENABLED = northwindVars('--remote', {}).COMPANY_GENERATION_ENABLED
+  await expect(seedNorthwind({ sopText, ...secret, now }))
+    .rejects.toMatchObject({ status: 503, message: 'Company training generation is paused until an official model path exists.' })
   expect(fetchModel).toHaveBeenCalledTimes(calls)
   expect(raw.prepare(`SELECT DISTINCT i.format FROM items i JOIN concepts c ON c.id = i.concept_id WHERE c.name = ?`).all('Resolve scan mismatches')).toEqual([{ format: 'short' }])
 })

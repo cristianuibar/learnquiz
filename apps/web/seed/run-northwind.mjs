@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { northwindVars } from './northwind-vars.ts'
 
 const usage = 'Usage: pnpm seed:northwind --local|--remote\nSupply NORTHWIND_OWNER_PASSWORD and NORTHWIND_LEARNER_PASSWORD through Proton Pass environment injection.'
 const args = process.argv.slice(2)
@@ -25,17 +26,13 @@ if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
       const database = rawConfig.d1_databases?.find((binding) => binding.binding === 'DB')
       if (!database?.database_id) throw new Error('Missing DB configuration')
       const token = randomBytes(32).toString('hex')
-      const vars = { NORTHWIND_SEED_TOKEN: token }
-      for (const key of ['LLM_PROFILE', 'LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'BASETEN_API_KEY', 'JOB_MODELS']) {
-        if (process.env[key]) vars[key] = process.env[key]
-      }
       worker = await unstable_dev(fileURLToPath(new URL('./northwind-worker.ts', import.meta.url)), {
         config: configPath,
         ip: '127.0.0.1',
         port: 0,
         logLevel: 'error',
         persist: true,
-        vars,
+        vars: { NORTHWIND_SEED_TOKEN: token, ...northwindVars(args[0], process.env) },
         experimental: {
           disableDevRegistry: true,
           disableExperimentalWarning: true,
