@@ -40,15 +40,15 @@ function Today() {
     : today.role ? { name: today.role.company, logoUrl: null } : null
   const online = useOnline()
   const noticeId = useId()
-  // Nothing builds while generation is paused, so there is nothing to poll for.
   const building = view.hero.kind === 'building' && !today.role?.paused
+  const reviewAt = today.role?.paused && !today.plan?.playable ? today.plan?.nextReviewAt : null
 
   useEffect(() => {
-    if (!building) return
+    if (!building && reviewAt == null) return
     // Poll without reloading the route: a fetch that fails mid-flight (e.g. connectivity drops)
     // would otherwise replace Today with the route error, so failures keep the current Today.
     let active = true
-    const timer = setInterval(() => {
+    function refresh() {
       if (document.visibilityState !== 'visible' || !navigator.onLine) return
       getToday().then(
         (next) => {
@@ -58,12 +58,28 @@ function Today() {
         },
         () => {},
       )
-    }, 15000)
+    }
+
+    let poll: ReturnType<typeof setInterval> | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function scheduleReview(at: number) {
+      const remaining = at - Date.now()
+      if (remaining > 0) {
+        timer = setTimeout(() => scheduleReview(at), Math.min(remaining, 2_147_483_647))
+        return
+      }
+      refresh()
+      poll = setInterval(refresh, 15000)
+    }
+
+    if (reviewAt != null) scheduleReview(reviewAt)
+    else poll = setInterval(refresh, 15000)
     return () => {
       active = false
-      clearInterval(timer)
+      clearTimeout(timer)
+      clearInterval(poll)
     }
-  }, [building, loaded, router])
+  }, [building, reviewAt, loaded, router])
 
   const topicId = today.topic?.id ?? null
   const placement = today.plan ? today.plan.start === 'placement' : !today.topic?.placed && !!today.topic?.placeable
