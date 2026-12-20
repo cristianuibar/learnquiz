@@ -232,6 +232,16 @@ it('announces build progress every five concepts and when the curriculum is read
   expect(container.textContent).toContain('31 concepts · 12 live questions · 5 critical questions')
 })
 
+it('does not announce or show completion when a curriculum publishes into a paused queue', async () => {
+  const { container, router, status } = await mount(makeDetail({ status: 'generating', documents: [pdf], questionsPaused: true }))
+  expect(status()).toBe('Finding concepts…')
+  const pending = Array.from({ length: 16 }, (_, i) => concept(`c${i}`, `Concept ${i}`, 'pending'))
+  vi.mocked(getRoleDetail).mockResolvedValue(makeDetail({ status: 'ready', documents: [pdf], questionsPaused: true, units: unit(pending) }) as never)
+  await act(() => router.invalidate())
+  expect(status()).toBe('0 of 16 concepts ready')
+  expect(container.textContent).not.toContain('Curriculum ready')
+})
+
 it('announces finding concepts while a build has none yet, then the first count', async () => {
   const { router, status } = await mount(makeDetail({ status: 'generating', documents: [pdf] }))
   expect(status()).toBe('Finding concepts…')
