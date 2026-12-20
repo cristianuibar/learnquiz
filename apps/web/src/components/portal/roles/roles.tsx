@@ -21,7 +21,7 @@ const sub = 'text-[13px]/[18px] text-ink-muted'
 // Partly ready only fails when concepts failed; the rest wait on paused generation.
 const failed = (r: Role) => { const status = roleTrainingStatus(r); return status === 'Training failed' || (status === 'Partly ready' && r.failedConcepts > 0) }
 // Questions failed on a built curriculum; each failed concept is retried from the role.
-const questionsFailed = (r: Role) => r.topicStatus === 'ready' && r.failedConcepts > 0 && r.failedDocuments === 0
+const questionsFailed = (r: Role) => r.topicStatus === 'ready' && r.failedConcepts > 0 && r.documentCount > r.failedDocuments
 
 export function Roles({ org, readOnly = false }: { org: Org; readOnly?: boolean }) {
   const links = usePortalLinks()
@@ -92,7 +92,8 @@ export function Roles({ org, readOnly = false }: { org: Org; readOnly?: boolean 
       />
       {!readOnly && failedRoles.map((r) => {
         // A build that failed on readable documents is rebuilt from the role; only failed or missing documents need fixing.
-        const action = r.failedDocuments > 0 ? 'Fix documents' : r.documentCount > 0 ? 'Open role' : 'Upload SOP'
+        const retryQuestions = questionsFailed(r)
+        const action = !retryQuestions && r.failedDocuments > 0 ? 'Fix documents' : r.documentCount > 0 ? 'Open role' : 'Upload SOP'
         return (
           <Banner
             key={r.id}
@@ -100,7 +101,7 @@ export function Roles({ org, readOnly = false }: { org: Org; readOnly?: boolean 
             action={<Button asChild variant="secondary"><Link {...links.role(r.id)}>{action}</Link></Button>}
           >
             <strong>{r.name} training {roleTrainingStatus(r) === 'Partly ready' ? 'is partly ready' : 'failed'}.</strong>{' '}
-            {questionsFailed(r)
+            {retryQuestions
               ? `Questions could not be made for ${plural(r.failedConcepts, 'concept', 'concepts')}. Open the role to retry them.`
               : r.failedDocuments > 0
               ? `${plural(r.failedDocuments, 'document', 'documents')} ${r.failedDocuments === 1 ? 'has' : 'have'} no selectable text. Replace them or paste the text.`

@@ -212,6 +212,7 @@ it.each([
   ['readable documents', role({ topicStatus: 'failed', documentCount: 1 }), 'The curriculum build did not finish. Build the curriculum again.', 'Open role'],
   ['no documents', role({ topicStatus: 'failed' }), 'Add a document to build the curriculum.', 'Upload SOP'],
   ['failed questions', role({ topicStatus: 'ready', documentCount: 1, conceptsReady: 1, conceptsTotal: 3, failedConcepts: 2 }), 'Cashier training is partly ready. Questions could not be made for 2 concepts. Open the role to retry them.', 'Open role'],
+  ['failed questions and an unrelated failed upload', role({ topicStatus: 'ready', documentCount: 2, failedDocuments: 1, conceptsTotal: 1, failedConcepts: 1 }), 'Questions could not be made for 1 concept. Open the role to retry them.', 'Open role'],
 ])('does not ask to fix documents when a build failed with %s', async (_name, r, text, link) => {
   const container = await mountRoles([r])
   const alert = container.querySelector('[role="alert"]')!
