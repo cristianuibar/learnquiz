@@ -8,9 +8,9 @@ import { curriculumPrompt } from '@/lib/llm/prompts'
 import { curriculumSkeletonSchema, type CurriculumSkeleton } from '@/lib/llm/schemas'
 import { curriculumSize } from '@/lib/curriculum/size'
 import { MAX_SOURCE_TEXT_CHARS } from '@/lib/limits'
-import { drainConceptQueue, STALE_CLAIM_MS } from '@/server/concept-gen'
+import { drainConceptQueue } from '@/server/concept-gen'
 import { drainsOnRequest, runInBackground } from '@/server/env'
-import { chunks, httpError } from '@/server/helpers'
+import { chunks, httpError, STALE_CLAIM_MS } from '@/server/helpers'
 import { assertCompanyGenerationEnabled, assertWithinCompanyCap, assertWithinDailyCap } from '@/server/model-cap'
 
 export function curriculumWrites(db: Db, topicId: string, valid: ValidatedSkeleton, generatedBy: string | null, conceptGenStatus: 'pending' | 'ready' = 'ready') {

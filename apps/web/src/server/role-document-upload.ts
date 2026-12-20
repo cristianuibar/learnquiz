@@ -143,7 +143,7 @@ export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>
       // rest run only if it did.
       const inserted = exists(db.select({ one: sql`1` }).from(sources).where(eq(sources.id, id)))
       // Misconceptions were drawn from the old text and may contradict the new one (reveals show them as mix-ups).
-      const requeue = { sourceId: id, misconceptionsJson: '[]', genStatus: 'pending' as const, genStartedAt: null, genError: null }
+      const requeue = { sourceId: id, misconceptionsJson: '[]', genStatus: 'pending' as const, genStartedAt: null, genToken: null, genError: null }
       const [created] = await db.batch([
         db.insert(sources).select(
           db.select({

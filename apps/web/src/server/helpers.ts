@@ -1,5 +1,6 @@
-import { and, desc, eq, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
-import type { Db } from '@/db'
+import { and, desc, eq, exists, getTableColumns, inArray, isNotNull, isNull, lt, sql, type SQL } from 'drizzle-orm'
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
+import { getDb, type Db } from '@/db'
 import { concepts, items, learnerConcept, sources, topics } from '@/db/schema'
 import { chatJson, jobModel, LlmError, MODEL_UNAVAILABLE_MESSAGE } from '@/lib/llm/client'
 import { ENABLED_FORMATS, itemsPrompt, selfCheckPrompt } from '@/lib/llm/prompts'
@@ -15,6 +16,14 @@ export const httpError = (message: string, status: number) => Object.assign(new 
 // D1 allows 100 bound parameters per statement, so multi-row inserts go in small chunks.
 export const chunks = <T>(rows: T[], size: number) =>
   Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size))
+
+export function insertIf<T extends SQLiteTable>(db: Db, table: T, when: SQL, row: T['$inferInsert']) {
+  const values = Object.entries(getTableColumns(table)).map(([key, col]) => {
+    const value = (row as Record<string, unknown>)[key] ?? null
+    return sql`${value === null ? null : col.mapToDriverValue(value)}`
+  })
+  return db.insert(table).select(sql`select ${sql.join(values, sql`, `)} where ${when}`)
+}
 
 export const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0)
 
@@ -41,8 +50,10 @@ export const asItem = (r: typeof items.$inferSelect): StoredItem => ({
   generatedBy: r.generatedBy,
 })
 
-// Same 10 minutes as concept-gen's STALE_CLAIM_MS; importing it would cycle (concept-gen imports helpers).
-const STALE_CLAIM_MS = 10 * 60 * 1000
+export const ownsClaim = (conceptId: string, token: string) =>
+  and(eq(concepts.id, conceptId), eq(concepts.genStatus, 'generating'), eq(concepts.genToken, token))
+
+export const STALE_CLAIM_MS = 10 * 60 * 1000
 const JOIN_POLL_MS = 1000
 const JOIN_MAX_WAIT_MS = 120_000
 
@@ -68,47 +79,58 @@ export async function ensureConceptItems(
   // A capped caller never claims: a claim it then refuses would make a concurrent caller join a generation that never runs.
   const capError = await assertWithinDailyCap(db, learnerId).then(() => null, (e: unknown) => e)
   // One generation per concept: an atomic claim on the row; a concurrent caller joins the in-flight one.
+  const status = async () => (await db.select({ s: concepts.genStatus, startedAt: concepts.genStartedAt }).from(concepts).where(eq(concepts.id, concept.id)))[0]
   const now = Date.now()
-  const claimed = capError ? [] : await db
+  const claimToken = crypto.randomUUID()
+  const before = await status()
+  const inFlight = before?.s === 'generating' && (before.startedAt ?? 0) >= now - STALE_CLAIM_MS
+  const claimed = capError || !before || inFlight ? [] : await db
     .update(concepts)
-    .set({ genStatus: 'generating', genStartedAt: now })
-    .where(and(eq(concepts.id, concept.id), liveConcept(), or(eq(concepts.genStatus, 'ready'), and(eq(concepts.genStatus, 'generating'), lt(concepts.genStartedAt, now - STALE_CLAIM_MS)))))
+    .set({ genStatus: 'generating', genStartedAt: now, genToken: claimToken })
+    .where(and(eq(concepts.id, concept.id), liveConcept(), eq(concepts.genStatus, before.s),
+      before.startedAt === null ? isNull(concepts.genStartedAt) : eq(concepts.genStartedAt, before.startedAt)))
     .returning({ id: concepts.id })
-  if (!claimed.length) {
+  if (!before || !claimed.length) {
     // A refused claim on a dead concept must not fall through to generating unclaimed.
     const [dead] = await db.select({ id: concepts.id }).from(concepts).where(and(eq(concepts.id, concept.id), sql`not (${liveConcept()})`))
     if (dead) return existing.map(asItem)
-    const status = async () => (await db.select({ s: concepts.genStatus, startedAt: concepts.genStartedAt }).from(concepts).where(eq(concepts.id, concept.id)))[0]
-    const current = await status()
+    const current = inFlight ? before : await status()
     // A stale claim has no live writer; a capped caller that may not reclaim it refuses instead of waiting for nothing.
     if (current?.s === 'generating' && (current.startedAt ?? 0) >= now - STALE_CLAIM_MS) {
       // Wait for the in-flight writer, then read what it stored without spending the cap again.
       const deadline = Date.now() + JOIN_MAX_WAIT_MS
       while ((await status())?.s === 'generating' && Date.now() < deadline) await new Promise((r) => setTimeout(r, JOIN_POLL_MS))
-      const stored = await db
-        .select()
-        .from(items)
-        .where(and(eq(items.conceptId, concept.id), eq(items.topicId, topic.id), eq(items.status, 'active'), notFlaggedBy(db, learnerId)))
-        .orderBy(desc(items.createdAt))
-      return stored.map(asItem)
-    }
+    } else if (capError) throw capError
+    const stored = await db
+      .select()
+      .from(items)
+      .where(and(eq(items.conceptId, concept.id), eq(items.topicId, topic.id), eq(items.status, 'active'), notFlaggedBy(db, learnerId)))
+      .orderBy(desc(items.createdAt))
+    return stored.map(asItem)
   }
 
   try {
-    if (capError) throw capError
     const avoidStems = existing.slice(0, 3).map((r) => (JSON.parse(r.payloadJson) as ItemPayload).stem)
-    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId })
+    const generated = await generateConceptItems(db, concept, topic, { targetDifficulty: opts.targetDifficulty, spread: opts.spread, avoidStems, want: 3, maxRounds: 2, learnerId, sessionId: opts.sessionId, claimToken })
     return [...existing.map(asItem), ...generated]
   } finally {
     // Release only our own claim; a failed release must not mask the generation's error.
-    if (claimed.length) {
-      await db
-        .update(concepts)
-        .set({ genStatus: 'ready', genStartedAt: null })
-        .where(and(eq(concepts.id, concept.id), eq(concepts.genStatus, 'generating'), eq(concepts.genStartedAt, now)))
-        .catch((e) => console.error('concept claim release failed', e))
-    }
+    await db
+      .update(concepts)
+      .set({
+        genStatus: before.s === 'generating' ? (topic.orgId || topic.jobRoleId ? 'pending' : 'ready') : before.s,
+        genStartedAt: before.s === 'generating' ? null : before.startedAt,
+        genToken: null,
+      })
+      .where(ownsClaim(concept.id, claimToken))
+      .catch((e) => console.error('concept claim release failed', e))
   }
+}
+
+export async function releaseStaleClaims(db: Db = getDb(), now = Date.now()): Promise<void> {
+  await db.update(concepts).set({ genStatus: 'ready', genStartedAt: null, genToken: null })
+    .where(and(eq(concepts.genStatus, 'generating'), lt(concepts.genStartedAt, now - STALE_CLAIM_MS),
+      inArray(concepts.topicId, db.select({ id: topics.id }).from(topics).where(and(isNull(topics.orgId), isNull(topics.jobRoleId))))))
 }
 
 const sourceRetired = async (db: Db, concept: typeof concepts.$inferSelect) => Boolean(concept.sourceId &&
@@ -119,7 +141,7 @@ export async function generateConceptItems(
   db: Db,
   concept: typeof concepts.$inferSelect,
   topic: typeof topics.$inferSelect,
-  opts: { targetDifficulty: number; spread?: boolean; avoidStems: string[]; want: number; maxRounds: number; learnerId: string | null; orgId?: string | null; sessionId?: string },
+  opts: { targetDifficulty: number; spread?: boolean; avoidStems: string[]; want: number; maxRounds: number; learnerId: string | null; orgId?: string | null; sessionId?: string; claimToken: string },
 ): Promise<StoredItem[]> {
   const { learnerId, orgId, avoidStems } = opts
   // Shared company questions are paused with the rest of company generation, whichever caller asks for them.
@@ -206,8 +228,8 @@ export async function generateConceptItems(
     sourceVersion: source?.version ?? null,
     createdAt: now,
   }))
-  // Each item binds 12 parameters including defaults; eight rows stay below D1's 100-parameter limit.
-  const inserts = chunks(rows, 8).map((r) => db.insert(items).values(r))
+  const owned = exists(db.select({ id: concepts.id }).from(concepts).where(ownsClaim(concept.id, opts.claimToken)))
+  const inserts = rows.map((row) => insertIf(db, items, owned, { ...row, status: 'active' }).returning({ id: items.id }))
   // A document replaced or retired mid-generation must not gain live items citing it. The retirement check runs in the
   // same atomic batch as the insert, so a replacement committing at any earlier moment is seen here; a read beforehand could go stale.
   const retire = concept.sourceId
@@ -219,7 +241,7 @@ export async function generateConceptItems(
       )
     : []
   const [first, ...rest] = [...inserts, ...retire]
-  const results = (await db.batch([first, ...rest])) as unknown[]
-  const retired = new Set(results.slice(inserts.length).flatMap((r) => (r as { id: string }[]).map((x) => x.id)))
-  return rows.flatMap((r, i) => retired.has(r.id) ? [] : [{ id: r.id, format: r.format, difficultyPrior: r.difficultyPrior, payload: kept[i].payload, generatedBy: r.generatedBy }])
+  const results = await db.batch([first, ...rest])
+  const retired = new Set(results.slice(inserts.length).flatMap((result) => result.map((r) => r.id)))
+  return rows.flatMap((r, i) => !results[i].length || retired.has(r.id) ? [] : [{ id: r.id, format: r.format, difficultyPrior: r.difficultyPrior, payload: kept[i].payload, generatedBy: r.generatedBy }])
 }

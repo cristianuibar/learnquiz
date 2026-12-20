@@ -12,7 +12,7 @@ export async function retryFailedConcept(conceptId: string, orgId?: string, wake
   assertCompanyGenerationEnabled()
   const db = getDb()
   const scope = db.select({ id: topics.id }).from(topics).where(orgId ? eq(topics.orgId, orgId) : isNotNull(topics.orgId))
-  const reset = await db.update(concepts).set({ genStatus: 'pending', genError: null, genStartedAt: null })
+  const reset = await db.update(concepts).set({ genStatus: 'pending', genError: null, genStartedAt: null, genToken: null })
     .where(and(eq(concepts.id, conceptId), eq(concepts.genStatus, 'failed'), liveConcept(), inArray(concepts.topicId, scope)))
     .returning({ id: concepts.id })
   if (!reset.length) {
