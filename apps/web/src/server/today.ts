@@ -120,22 +120,19 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
     // Existing adaptive placements have no completion flag; their stopping log is the evidence.
     return s.kind === 'placement' && plan.log !== undefined && shouldStop(plan.log)
   })
-  const unitId = basics?.[0] ?? frontier[0]?.concept.unitId
-  const [unit, playable] = await Promise.all([
-    start === 'placement' || !unitId
-      ? null
-      : db.select({ name: units.name }).from(units).where(eq(units.id, unitId)).get(),
-    (async () => {
-      if (start === 'placement' || dueN > 0) return true
-      if (!assigned) return frontier.length > 0
-      if (!frontier.length) return false
-      // As startSession: a role session takes any frontier concept with a stored question it may serve, not only the first four.
-      const stored = await db.selectDistinct({ conceptId: items.conceptId }).from(items)
-        .where(and(eq(items.topicId, topicId), eq(items.status, 'active'), ne(items.format, 'short'), notFlaggedBy(db, learnerId)))
-      const playableConcepts = new Set(stored.map((r) => r.conceptId))
-      return frontier.some((f) => playableConcepts.has(f.concept.id))
-    })(),
-  ])
+  let eligible = frontier
+  if (assigned && start === 'session' && frontier.length) {
+    const stored = await db.selectDistinct({ conceptId: items.conceptId }).from(items)
+      .where(and(eq(items.topicId, topicId), eq(items.status, 'active'), ne(items.format, 'short'), notFlaggedBy(db, learnerId)))
+    const playableConcepts = new Set(stored.map((r) => r.conceptId))
+    eligible = frontier.filter((f) => playableConcepts.has(f.concept.id))
+  }
+  const playable = start === 'placement' || dueN > 0 || eligible.length > 0
+  const weak = basics && eligible.find((f) => basics.includes(f.concept.unitId))
+  const unitId = (weak ?? eligible[0])?.concept.unitId
+  const unit = start === 'placement' || !unitId
+    ? null
+    : await db.select({ name: units.name }).from(units).where(eq(units.id, unitId)).get()
   return {
     topic: { id: topicId, title: topic.title, placed, placeable, due: dueN, xp: lt?.xp ?? 0, streak: lt ? streakShown(lt, now) : 0,
       // lastSessionAt only moves when streakAfter credits the day.
