@@ -257,6 +257,32 @@ describe('Today interactions', () => {
     }
   })
 
+  it('unlocks Play when a stored review becomes due while generation is paused', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(todayFixtureNow)
+    const { role, topic, plan } = todayFixtures.normal
+    const paused = {
+      role: { ...role!, paused: true },
+      topic: { ...topic!, due: 0 },
+      plan: { ...plan!, nextUnit: null, reviewsLeft: 0, playable: false, nextReviewAt: Date.now() + 60_001 },
+    }
+    const { buttons, cleanup } = await renderToday(paused)
+    try {
+      vi.mocked(getToday).mockResolvedValue({
+        ...paused,
+        topic: { ...paused.topic, due: 1 },
+        plan: { ...paused.plan, reviewsLeft: 1, playable: true, nextReviewAt: null },
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(getToday).toHaveBeenCalledTimes(1)
+      expect(playButton(buttons())!.disabled).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(playButton(buttons())!.disabled).toBe(false)
+    } finally {
+      await cleanup()
+    }
+  })
+
   it('opens the Loading screen to start a session when Play is pressed', async () => {
     const { router, buttons, cleanup } = await renderToday(todayFixtures.normal)
     try {
