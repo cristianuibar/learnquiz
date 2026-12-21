@@ -195,8 +195,8 @@ monetary charge and still count toward the daily model-call cap. Billing rates a
 units for these models will be added separately.
 
 Voice answers and new diagrams are disabled until an official model path exists: the
-web app hides the record button with a short note, and visual concepts without a
-stored diagram say diagrams are unavailable. Company curricula, shared question banks
+web and Android apps hide the record button with a short note, and on the web visual
+concepts without a stored diagram say diagrams are unavailable. Company curricula, shared question banks
 and procedure flowcharts are paused for the same reason; the company portal says so,
 and training that is already built, its people and progress keep working.
 
