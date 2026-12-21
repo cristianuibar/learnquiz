@@ -3,7 +3,7 @@ import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { getDb, type Db } from '@/db'
 import { concepts, items, learnerConcept, sources, topics } from '@/db/schema'
 import { chatJson, jobModel, LlmError, MODEL_UNAVAILABLE_MESSAGE } from '@/lib/llm/client'
-import { ENABLED_FORMATS, itemsPrompt, selfCheckPrompt } from '@/lib/llm/prompts'
+import { COMPANY_FORMATS, ENABLED_FORMATS, itemsPrompt, selfCheckPrompt } from '@/lib/llm/prompts'
 import { ItemBatch, ItemPayload, SelfCheck } from '@/lib/llm/schemas'
 import { liveConcept } from '@/server/live-concept'
 import { notFlaggedBy } from '@/server/topic-access'
@@ -145,7 +145,9 @@ export async function generateConceptItems(
 ): Promise<StoredItem[]> {
   const { learnerId, orgId, avoidStems } = opts
   // Shared company questions are paused with the rest of company generation, whichever caller asks for them.
-  if (topic.orgId || topic.jobRoleId) assertCompanyGenerationEnabled()
+  const company = topic.orgId || topic.jobRoleId
+  if (company) assertCompanyGenerationEnabled()
+  const formats = company ? COMPANY_FORMATS : ENABLED_FORMATS
   const misconceptions = JSON.parse(concept.misconceptionsJson) as string[]
 
   // One read of the source serves both the prompt and the version stamp.
@@ -160,6 +162,7 @@ export async function generateConceptItems(
         schema: ItemBatch,
         schemaName: 'item_batch',
         ...itemsPrompt({
+          formats,
           topic: topic.title,
           goal: topic.goal,
           concept,
@@ -180,7 +183,7 @@ export async function generateConceptItems(
       const drafted = batch.items.flatMap((i) => {
         // A valid draft in a format learners cannot answer yet is dropped, whatever the prompt asked for.
         const ok = ItemPayload.safeParse(i)
-        return ok.success && ENABLED_FORMATS.includes(ok.data.format) ? [ok.data] : []
+        return ok.success && formats.includes(ok.data.format) ? [ok.data] : []
       })
       if (!drafted.length) continue
       let verdicts: SelfCheck['results'] | null = null

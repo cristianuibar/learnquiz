@@ -35,9 +35,13 @@ const CONCEPTS = 40
 const conceptIds = Array.from({ length: CONCEPTS }, (_, i) => `c${String(i).padStart(2, '0')}`)
 const modelReply = (value: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(value) }, finish_reason: 'stop' }] })
 let stemCounter = 0
-const item = () => ({
-  format: 'short', stem: `Question ${++stemCounter}?`, options: [], accepted_answers: [], model_answer: 'Scan the bin.',
+const common = {
+  options: [],
   explanation: 'The SOP requires it.', difficulty: 3, source_quote: 'Scan the bin.', grounded: true, bloom: 'apply',
+}
+const shortItem = () => ({ ...common, format: 'short', stem: `Question ${++stemCounter}?`, accepted_answers: [], model_answer: 'Scan the bin.' })
+const item = () => ({
+  ...common, format: 'cloze', stem: `Scan the ____. (${++stemCounter})`, accepted_answers: ['bin'], model_answer: 'bin',
 })
 const fetchModel = vi.fn<typeof fetch>()
 const answerModel = async (_url: unknown, init?: RequestInit) => {
@@ -230,9 +234,32 @@ it('marks a concept ready when only some questions passed the self-check', async
   expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00' AND status = 'active'")).toEqual({ n: 2 })
 })
 
+it('lets the owner retry when only short answers pass self-check and existing questions are short', async () => {
+  raw.exec("DELETE FROM concepts WHERE id <> 'c00'")
+  raw.prepare("INSERT INTO items (id, concept_id, topic_id, format, payload_json, created_at) VALUES ('old', 'c00', 'co-topic', 'short', ?, 1)")
+    .run(JSON.stringify(shortItem()))
+  fetchModel.mockImplementation(async (_, init) => {
+    if (requestedSchema(init!.body).name === 'item_batch') {
+      return modelReply({ items: [item(), item(), item(), item(), item(), shortItem()] })
+    }
+    const prompt = JSON.parse(init!.body as string).messages[1].content
+    const drafts = JSON.parse(prompt.slice(prompt.indexOf('['))) as { index: number; format: string }[]
+    return modelReply({ results: drafts.map(({ index, format }) => ({ index, keep: format === 'short', reasons: [] })) })
+  })
+  await drainAll()
+  expect(states()[0].gen_status).toBe('failed')
+  expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00'")).toEqual({ n: 1 })
+
+  await retryConceptGeneration({ data: { slug: 'northwind', conceptId: 'c00' } })
+  fetchModel.mockImplementation(answerModel)
+  await drainAll()
+  expect(states()[0].gen_status).toBe('ready')
+  expect(one("SELECT COUNT(*) AS n FROM items WHERE concept_id = 'c00' AND format = 'cloze'")).toEqual({ n: 6 })
+})
+
 it('keeps a concept with live questions ready when its top-up fails, and fails one with none', async () => {
   raw.exec("DELETE FROM concepts WHERE id <> 'c00'")
-  const seed = raw.prepare("INSERT INTO items (id, concept_id, topic_id, format, payload_json, created_at) VALUES (?, 'c00', 'co-topic', 'short', ?, 1)")
+  const seed = raw.prepare("INSERT INTO items (id, concept_id, topic_id, format, payload_json, created_at) VALUES (?, 'c00', 'co-topic', 'cloze', ?, 1)")
   for (const failure of [async () => new Response('Unavailable', { status: 502 }), keepFirst(0)]) {
     for (const [have, expected] of [[5, ['ready', null]], [0, ['failed', 'Could not generate items for this concept']]] as const) {
       raw.exec("DELETE FROM items; UPDATE concepts SET gen_status = 'pending', gen_started_at = NULL, gen_error = NULL WHERE id = 'c00'")
@@ -384,13 +411,13 @@ it('stores valid multi and order drafts', async () => {
     const schema = requestedSchema(init!.body).name
     if (schema !== 'item_batch') return answerModel(url, init)
     const items = [
-      { ...item(), format: 'multi', options: steps([true, true, false, false]) },
-      { ...item(), format: 'order', options: steps([true, true, true]) },
-      item(), item(), item(),
+      { ...shortItem(), format: 'multi', options: steps([true, true, false, false]) },
+      { ...shortItem(), format: 'order', options: steps([true, true, true]) },
+      item(), item(), item(), shortItem(),
     ]
     return modelReply({ items })
   })
   await drainAll()
   expect(states()).toEqual([{ id: 'c00', gen_status: 'ready', gen_error: null }])
-  expect(raw.prepare("SELECT DISTINCT format FROM items WHERE concept_id = 'c00' ORDER BY format").all()).toEqual([{ format: 'multi' }, { format: 'order' }, { format: 'short' }])
+  expect(raw.prepare("SELECT DISTINCT format FROM items WHERE concept_id = 'c00' ORDER BY format").all()).toEqual([{ format: 'cloze' }, { format: 'multi' }, { format: 'order' }])
 })
