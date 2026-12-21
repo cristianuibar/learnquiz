@@ -106,6 +106,8 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
   const user = session.user
   const userId = user?.id ?? null
   const branding = session.branding ?? null
+  const sessionFailure = fixture || userId !== null ? null : session.failure ?? null
+  const refreshSession = session.refresh
   // The bearer behind this render. SessionProvider retains the previous ready
   // state while /session resolves, so the token can move before user.id does;
   // identity covers both, so nothing is shown or stored under a stale user.
@@ -117,8 +119,11 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
   // Either a successful payload request or probe proves connectivity.
   const needsRecovery = useRef(false)
   const reachability = useRef<ReturnType<typeof watchReachability> | null>(null)
-  const visibleStatus = unreachable ? 'offline' : status
+  const visibleStatus = unreachable ? 'offline' : sessionFailure ?? status
   const [refreshing, setRefreshing] = useState(false)
+  const [recovering, setRecovering] = useState(false)
+  const recovery = useRef<Promise<void> | null>(null)
+  const sessionFailureRef = useRef(sessionFailure)
   // Keep polling a building plan through midnight until a fresh plan replaces it.
   const [building, setBuilding] = useState(false)
   // Which identity's payload is on screen. Compared during render so an
@@ -151,7 +156,8 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
   // so later effects observe the current identity.
   useEffect(() => {
     identityRef.current = { id: userId, branding, token }
-  }, [userId, branding, token])
+    sessionFailureRef.current = sessionFailure
+  }, [userId, branding, token, sessionFailure])
 
   function stillCurrent(captured: Identity, requestToken: string | null, sequence: number): boolean {
     if (!mounted.current || sequence <= applied.current) return false
@@ -231,6 +237,18 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
     inFlightOwner.current = ownerForRun
     return run
   }, [fixture])
+
+  const recover = useCallback((): Promise<void> => {
+    if (sessionFailureRef.current === null) return refresh()
+    if (recovery.current) return recovery.current
+    setRecovering(true)
+    const run = refreshSession().finally(() => {
+      recovery.current = null
+      if (mounted.current) setRecovering(false)
+    })
+    recovery.current = run
+    return run
+  }, [refresh, refreshSession])
 
   useEffect(() => {
     mounted.current = true
@@ -347,9 +365,9 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
     const watcher = watchReachability((reachable) => {
       setUnreachable(!reachable)
       if (!reachable) needsRecovery.current = true
-      else if (needsRecovery.current) {
+      else if (needsRecovery.current || sessionFailureRef.current === 'offline') {
         needsRecovery.current = false
-        void refresh()
+        void recover()
       }
     })
     reachability.current = watcher
@@ -357,7 +375,7 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
       watcher.stop()
       reachability.current = null
     }
-  }, [monitorConnectivity, fixture, focused, active, refresh])
+  }, [monitorConnectivity, fixture, focused, active, recover])
 
   const baseView = useMemo(() => (visibleToday ? todayView(visibleToday, new Date()) : null), [visibleToday])
   const view = useMemo(() => viewForStatus(baseView, visibleStatus), [baseView, visibleStatus])
@@ -371,5 +389,5 @@ export function useToday({ monitorConnectivity = false }: { monitorConnectivity?
     step.current = next
   }, [visibleToday, view])
 
-  return { today: visibleToday, view, status: visibleStatus, refreshing, refresh }
+  return { today: visibleToday, view, status: visibleStatus, refreshing: refreshing || recovering, refresh: recover }
 }
