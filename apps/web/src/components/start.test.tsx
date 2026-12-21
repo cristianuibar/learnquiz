@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { expect, it, vi } from 'vitest'
 import { Route as startRoute } from '@/routes/start'
-import { NEW_TOPICS_UNAVAILABLE } from '@/server/curriculum'
+import * as curriculum from '@/server/curriculum'
+import { startPlacement } from '@/server/play'
 import { canCreateTopic } from '@/server/topic-start'
 
 // Run the real createTopic validator; like TanStack Start, a failed parse rejects with the JSON-stringified issues.
@@ -63,9 +64,40 @@ it('shows that creating a topic is unavailable when no model is configured, and 
   const { container, root } = await renderStart()
   const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Find my level')!
   expect(button.disabled).toBe(true)
-  expect(document.getElementById(button.getAttribute('aria-describedby')!)!.textContent?.trim()).toBe(NEW_TOPICS_UNAVAILABLE)
+  expect(document.getElementById(button.getAttribute('aria-describedby')!)!.textContent?.trim()).toBe(curriculum.NEW_TOPICS_UNAVAILABLE)
   await act(async () => { container.querySelector('form')!.requestSubmit() })
   expect(container.textContent).not.toContain('Building your curriculum')
   await act(async () => root.unmount())
   container.remove()
+})
+
+it('shows only the current phase while finding a level and restores the topic on failure', async () => {
+  let finishCurriculum!: (result: { topicId: string }) => void
+  let failPlacement!: (error: Error) => void
+  const create = vi.spyOn(curriculum, 'createTopic').mockImplementationOnce(() =>
+    new Promise((resolve) => { finishCurriculum = resolve }))
+  vi.mocked(startPlacement).mockImplementationOnce(() =>
+    new Promise((_, reject) => { failPlacement = reject }))
+  const { container, root } = await renderStart()
+  const topic = () => container.querySelector<HTMLInputElement>('#topic')!
+  const phases = () => [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent)
+  try {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(topic(), 'Astronomy')
+      topic().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { container.querySelector('button')!.click() })
+    expect(phases()).toEqual(['Building your curriculum'])
+
+    await act(async () => { finishCurriculum({ topicId: 't1' }) })
+    expect(phases()).toEqual(['Writing your first questions'])
+
+    await act(async () => { failPlacement(new Error('Could not write questions')) })
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Could not write questions')
+    expect(topic().value).toBe('Astronomy')
+  } finally {
+    create.mockRestore()
+    await act(async () => root.unmount())
+    container.remove()
+  }
 })
