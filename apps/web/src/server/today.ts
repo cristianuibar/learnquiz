@@ -55,13 +55,11 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
     ])
     if (hasAttempt && cs.length) role.mastery = cs.reduce((a, c) => a + (known.get(c.id) ?? 0), 0) / cs.length
     const counted = cs.filter((c) => c.gen !== 'failed')
+    const queued = counted.some((c) => c.gen === 'pending' || c.gen === 'generating')
+    if (!queued && counted.length < cs.length) role.failed = true
     // Queued concepts wait while the question queue is paused, so they are not building.
-    if (counted.some((c) => c.gen === 'pending' || c.gen === 'generating')) {
-      if (conceptQueuePaused()) role.paused = !role.failed
-      else role.building = { ready: counted.filter((c) => c.gen === 'ready').length, total: counted.length }
-    } else if (counted.length < cs.length) {
-      role.failed = true
-    }
+    if ((queued || role.failed) && conceptQueuePaused()) role.paused = true
+    else if (queued) role.building = { ready: counted.filter((c) => c.gen === 'ready').length, total: counted.length }
   }
   if (!topic) {
     await roleStats()

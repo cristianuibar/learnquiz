@@ -7,7 +7,7 @@ export type Today = {
           day: number; days: number; building: { ready: number; total: number } | null
           // Some of the training could not be built and nothing is still building; absent in payloads from before it existed.
           failed?: boolean
-          // Questions wait on paused generation, so nothing is building; absent in payloads from before it existed.
+          // Questions, or the retry of failed training, wait on paused generation, so nothing is building; absent in payloads from before it existed.
           paused?: boolean } | null
   plan: { state: TodayState; start: 'session' | 'placement'; nextUnit: string | null; reviewsLeft: number
           reviewsCleared: number; sessionDone: boolean; sessionSize: number; playable: boolean
@@ -63,6 +63,9 @@ const PAUSED_NOTE =
 const FAILED_NOTE =
   'Ask your company to retry it. This page updates on its own once it is fixed.'
 
+const FAILED_PAUSED_NOTE =
+  'Your company can retry it once generation resumes. Check back later.'
+
 function heroView(today: Today, now: Date): TodayHero {
   const { topic, role, plan } = today
   const disabled = !plan?.playable || role?.preparing === true
@@ -75,7 +78,7 @@ function heroView(today: Today, now: Date): TodayHero {
       ready: null,
       total: null,
       status: 'Some of your training could not be built, so there are no questions to play yet.',
-      note: FAILED_NOTE,
+      note: role.paused ? FAILED_PAUSED_NOTE : FAILED_NOTE,
       play: playAction(plan?.nextUnit ?? null, true),
     }
   }
@@ -127,6 +130,9 @@ function heroView(today: Today, now: Date): TodayHero {
     const reviews = plural(n, 'review')
     const title = n > 0 && unit ? `${reviews}, then ${unit}` : n > 0 ? reviews : unit ?? 'Nothing due yet'
     const nothing = n <= 0 && !unit
+    if (nothing && plan.start === 'placement') {
+      return { kind: 'normal', title, meta: 'Finds your starting level', play: playAction(null, disabled) }
+    }
     return { kind: 'normal', title, meta: questions, play: playAction(null, disabled || nothing) }
   }
   return {
