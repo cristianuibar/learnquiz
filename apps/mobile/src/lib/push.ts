@@ -45,6 +45,7 @@ export interface PushState {
 // under Summary's existing key: true when confirmed, { pending: true } for retry.
 export const PUSH_SECURE_KEY = PUSH_TOKEN_KEY.replace(/:/g, '.')
 export const PUSH_CHANNEL_ID = 'questions'
+const PUSH_RELEASE_KEY = 'lq.push-release'
 const ENABLE_TIMEOUT_MS = 15_000
 const MAX_FOREGROUND_RETRIES = 3
 const RETRY_WINDOW_MS = 60 * 60_000
@@ -56,6 +57,7 @@ let unregisterToken: { endpoint: string; userId: string | null } | null = null
 let pushUserId: string | null = null
 let writes: Promise<unknown> = Promise.resolve()
 const registrations = new Set<Promise<unknown>>()
+let releasing: Promise<void> | null = null
 
 function persist<T>(task: () => Promise<T>): Promise<T> {
   const next = writes.then(task, task)
@@ -83,6 +85,29 @@ function timezone(deps: PushDeps): string {
 }
 function enrolled(marker: unknown): boolean {
   return marker === true || (!!marker && typeof marker === 'object' && (marker as { pending?: unknown }).pending === true)
+}
+async function readReleases(deps: PushDeps): Promise<string[]> {
+  const raw = await secure(deps).getItemAsync(PUSH_RELEASE_KEY)
+  if (!raw) return []
+  try {
+    const saved: unknown = JSON.parse(raw)
+    return Array.isArray(saved) ? saved.filter((endpoint) => typeof endpoint === 'string') : []
+  } catch { return [] }
+}
+function keepRelease(deps: PushDeps, endpoint: string): Promise<void> {
+  return persist(async () => {
+    const saved = await readReleases(deps)
+    if (!saved.includes(endpoint)) await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify([...saved, endpoint]))
+  })
+}
+function dropRelease(deps: PushDeps, endpoint: string): Promise<void> {
+  return persist(async () => {
+    const saved = await readReleases(deps)
+    if (!saved.includes(endpoint)) return
+    const left = saved.filter((other) => other !== endpoint)
+    if (left.length) await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify(left))
+    else await secure(deps).deleteItemAsync(PUSH_RELEASE_KEY)
+  })
 }
 function current(deps: PushDeps, gen: number, bearer: string | null): boolean {
   return generation === gen && bearer != null && authToken(deps) === bearer
@@ -131,10 +156,15 @@ function rememberForUnregister(userId: string | null, endpoint: string | null | 
 }
 async function postToken(deps: PushDeps, token: string): Promise<void> {
   rememberForUnregister(pushUserId, token)
+  const gen = generation
+  const bearer = authToken(deps)
   const body = { token, timezone: timezone(deps) }
-  const request = Promise.resolve().then(() => deps.putExpoToken
-    ? deps.putExpoToken(body)
-    : require('./api').api('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 }))
+  const request = Promise.resolve(releasing).then(async () => {
+    if (!current(deps, gen, bearer)) throw new Error('The session changed before registration.')
+    if (deps.putExpoToken) await deps.putExpoToken(body)
+    else await require('./api').api('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 })
+    await dropRelease(deps, token).catch(() => undefined)
+  })
   registrations.add(request)
   try { await request } finally { registrations.delete(request) }
 }
@@ -305,10 +335,33 @@ export function observePushForeground(
 ): { remove(): void } {
   let retrying = false
   return source.addEventListener('change', (state) => {
+    void releasePush(deps)
     if (state !== 'active' || retrying) return
     retrying = true
     void retryPendingPush(deps).finally(() => { retrying = false })
   })
+}
+
+export function releasePush(deps: PushDeps = {}): Promise<void> {
+  if (releasing) return releasing
+  const sent = [...registrations]
+  const run = (async () => {
+    await Promise.allSettled(sent)
+    await writes
+    const endpoints = await readReleases(deps)
+    if (!endpoints.length) return
+    const bearer = deps.getAuthToken ? deps.getAuthToken() : await require('./auth').loadToken()
+    const registered = bearer ? await secure(deps).getItemAsync(PUSH_SECURE_KEY) : null
+    for (const endpoint of endpoints) {
+      if (endpoint === registered) continue
+      try {
+        await require('./api').api('/push/expo/device', { method: 'DELETE', body: { endpoint }, timeoutMs: 5_000 })
+        await dropRelease(deps, endpoint)
+      } catch { continue }
+    }
+  })().catch(() => undefined).finally(() => { releasing = null })
+  releasing = run
+  return run
 }
 
 // A synchronous empty result preserves immediate logout when storage is absent.
@@ -326,26 +379,29 @@ export function unregisterPush(deps: PushDeps = {}): Promise<void> | null {
   catch { return null }
   return (async () => {
     let endpoint = knownToken ?? null
-    let attemptedDelete = false
+    let settled = false
     try {
       const enrolledHere = enrolled(await marker)
       // Finish an already sent PUT before DELETE so it cannot recreate the row.
       await Promise.allSettled([...registrations])
       await writes
       if (!endpoint && enrolledHere) endpoint = await secure(deps).getItemAsync(PUSH_SECURE_KEY)
+      const kept = endpoint ? keepRelease(deps, endpoint).then(() => true, () => false) : false
       if (endpoint && pushUserId === userId && authToken(deps)) {
-        attemptedDelete = true
         try {
           const body = { endpoint }
           if (deps.deleteExpoToken) await deps.deleteExpoToken(body, 5_000)
           else await require('./api').api('/push/expo', { method: 'DELETE', body, timeoutMs: 5_000 })
+          settled = true
+          await dropRelease(deps, endpoint)
         } catch { /* Server failure never prevents local logout. */ }
       }
+      settled = await kept || settled
       await forget(deps, enrolledHere || endpoint != null)
     } catch {
       await forget(deps, endpoint != null)
     } finally {
-      if (attemptedDelete && unregisterToken?.endpoint === endpoint) unregisterToken = null
+      if (settled && unregisterToken?.endpoint === endpoint) unregisterToken = null
     }
   })()
 }

@@ -4,7 +4,7 @@ import { MOBILE_AUTH_REDIRECT, type FacebookExchange, type FacebookStart } from 
 import { api, authCall } from './api'
 import { holdTarget, peekHeldTarget } from './held-target'
 import * as kv from './kv'
-import { clearPushLocal, observePushForeground, setPushUser, unregisterPush } from './push'
+import { clearPushLocal, observePushForeground, releasePush, setPushUser, unregisterPush } from './push'
 
 const TOKEN_KEY = 'lq.token'
 const FACEBOOK_KEY = 'lq.facebook.pending'
@@ -44,6 +44,7 @@ export async function loadToken(): Promise<string | null> {
     const current = revision
     loading = SecureStore.getItemAsync(TOKEN_KEY).then((stored) => {
       if (revision === current) { token = stored; loaded = true }
+      void releasePush()
       return token
     }).finally(() => { loading = undefined })
   }

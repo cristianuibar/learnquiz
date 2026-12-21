@@ -7,7 +7,7 @@ import { getCompanyBranding } from '@/server/org-settings'
 import { answerItem, endSession, getSession, nextItem, prepareNextSession, reportItem, startMiniSession, startPlacement, startSession, transcribeAnswer } from '@/server/play'
 import { getUnitProcedure } from '@/server/procedure'
 import { getProfile } from '@/server/profile'
-import { getPushSettings, savePushPreferences, subscribeExpo, unsubscribe } from '@/server/push'
+import { getPushSettings, releaseExpoDevice, savePushPreferences, subscribeExpo, unsubscribe } from '@/server/push'
 import { acceptDisclosure, getSessionFn } from '@/server/session-fn'
 import { getToday } from '@/server/today'
 
@@ -47,6 +47,7 @@ export const v1Routes: V1Route[] = [
   { method: 'PUT', pattern: '/push/preferences', fn: savePushPreferences },
   { method: 'PUT', pattern: '/push/expo', fn: subscribeExpo },
   { method: 'DELETE', pattern: '/push/expo', fn: unsubscribe },
+  { method: 'DELETE', pattern: '/push/expo/device', fn: releaseExpoDevice, public: true },
 ]
 
 function match(pattern: string, path: string): Record<string, string> | null {

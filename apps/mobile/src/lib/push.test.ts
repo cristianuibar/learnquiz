@@ -543,8 +543,63 @@ test('signOut still clears local credentials if DELETE returns 401', async () =>
   s.fetch.mockImplementation(async () => jsonResponse(401, { error: 'Expired' }))
   await s.auth.signOut()
   expect(s.auth.getToken()).toBeNull()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.token')).toBe(false)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
+})
+
+test('a pending release never removes the subscription of the next learner who enables this phone', async () => {
+  const s = authHarness()
+  let owner: string | null = 'learner-a'
+  let releaseWorks = false
+  s.fetch.mockImplementation(async (url, init) => {
+    if (url.endsWith('/sign-in/email')) return jsonResponse(200, { token: 'bearer-b', user: { id: 'learner-b' } })
+    if (url.endsWith('/push/expo') && init.method === 'PUT') { owner = 'learner-b'; return jsonResponse(200, {}) }
+    if (init.method === 'DELETE') {
+      if (!releaseWorks) return jsonResponse(503, { error: 'Unavailable' })
+      owner = null
+    }
+    return jsonResponse(200, {})
+  })
+  await s.auth.loadToken()
+  await s.auth.signOut()
+  await s.auth.signIn('other@example.com', 'password')
+  s.foreground('active')
+  await flush()
+  expect(owner).toBe('learner-a')
+  await expect(s.push.enablePush()).resolves.toBe('granted')
+  releaseWorks = true
+  s.foreground('active')
+  await flush()
+  expect(owner).toBe('learner-b')
+  expect(s.store.data.get(PUSH_TOKEN_KEY)).toBe(true)
+})
+
+test('a registration waits for a release already on its way to the server', async () => {
+  const s = authHarness()
+  let owner: string | null = 'learner-a'
+  let finishRelease!: () => void
+  s.fetch.mockImplementation(async (url, init) => {
+    if (url.endsWith('/sign-in/email')) return jsonResponse(200, { token: 'bearer-b', user: { id: 'learner-b' } })
+    if (url.endsWith('/push/expo/device')) {
+      await new Promise<void>((resolve) => { finishRelease = resolve })
+      owner = null
+    } else if (url.endsWith('/push/expo')) {
+      if (init.method === 'DELETE') return jsonResponse(503, { error: 'Unavailable' })
+      owner = 'learner-b'
+    }
+    return jsonResponse(200, {})
+  })
+  await s.auth.loadToken()
+  await s.auth.signOut()
+  await s.auth.signIn('other@example.com', 'password')
+  s.foreground('background')
+  await flush()
+  const enabling = s.push.enablePush()
+  await flush()
+  finishRelease()
+  await expect(enabling).resolves.toBe('granted')
+  expect(owner).toBe('learner-b')
 })
 
 test.each(['rejects', 'returns no token'])('foreground recovers after granted token lookup %s', async (failure) => {

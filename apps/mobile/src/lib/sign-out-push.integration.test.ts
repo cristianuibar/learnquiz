@@ -2,8 +2,9 @@
 // and session store, with fresh module state per test. Only the native stores
 // and fetch are fakes.
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }))
+const mockKv = new Map<string, string>()
 jest.mock('expo-sqlite/kv-store', () => {
-  const values = new Map<string, string>()
+  const values = mockKv
   return { AsyncStorage: {
     getItemAsync: async (key: string) => values.get(key) ?? null,
     setItemAsync: async (key: string, value: string) => { values.set(key, value) },
@@ -64,4 +65,60 @@ test('a working push unregistration signs out once, through the normal path', as
   expect(phone.calls('/api/auth/sign-out')).toHaveLength(1)
   expect(phone.secure.deleteItemAsync).toHaveBeenCalledWith('lq.token')
   await expect(phone.kv.getJSON('lq:today:user-a')).resolves.toBeNull()
+})
+
+test.each([
+  { failure: 'the phone is offline', recovery: 'the app restarts' },
+  { failure: 'the server fails the DELETE', recovery: 'the learner returns to the app' },
+])('a sign-out while $failure still ends push delivery once $recovery', async ({ failure, recovery }) => {
+  const endpoint = 'ExponentPushToken[abc]'
+  const saved = new Map([['lq.token', 'token-a'], ['lq.push-token', endpoint]])
+  const subscriptions = new Set([endpoint])
+  let recovered = false
+  const releases: RequestInit[] = []
+  mockKv.clear()
+  mockKv.set('lq:push-token', 'true')
+  const respond = (status: number) =>
+    ({ ok: status < 400, status, text: async () => '{}', headers: { get: () => null } }) as unknown as Response
+  globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
+    if (!recovered && failure === 'the phone is offline') throw new TypeError('Network request failed')
+    if (init.method !== 'DELETE') return respond(200)
+    if (!recovered) return respond(503)
+    const bearer = (init.headers as Record<string, string>).Authorization
+    if (!String(url).endsWith('/push/expo/device') && !bearer) return respond(401)
+    subscriptions.delete(JSON.parse(String(init.body)).endpoint)
+    releases.push(init)
+    return respond(200)
+  }) as unknown as typeof fetch
+  const launch = () => {
+    jest.resetModules()
+    const secure: jest.Mocked<typeof import('expo-secure-store')> = require('expo-secure-store')
+    secure.getItemAsync.mockImplementation(async (key) => saved.get(key) ?? null)
+    secure.setItemAsync.mockImplementation(async (key, value) => { saved.set(key, value) })
+    secure.deleteItemAsync.mockImplementation(async (key) => { saved.delete(key) })
+    const listen = jest.spyOn(require('react-native').AppState, 'addEventListener')
+    const auth: typeof import('./auth') = require('./auth')
+    const store: typeof import('./session-store') = require('./session-store')
+    return { auth, store, changeState: listen.mock.calls[0][1] as (state: string) => void }
+  }
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  const phone = launch()
+  await phone.auth.loadToken()
+  await phone.store.endSession(1_000)
+  expect(phone.auth.getToken()).toBeNull()
+  expect(saved.has('lq.token')).toBe(false)
+  expect(mockKv.size).toBe(0)
+  expect(subscriptions.has(endpoint)).toBe(true)
+
+  recovered = true
+  if (recovery === 'the app restarts') await launch().auth.loadToken()
+  else phone.changeState('active')
+  await settle()
+  expect(subscriptions.has(endpoint)).toBe(false)
+  expect(saved.size).toBe(0)
+
+  phone.changeState('active')
+  await settle()
+  expect(releases).toHaveLength(1)
 })

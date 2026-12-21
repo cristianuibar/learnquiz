@@ -21,7 +21,7 @@ vi.mock('@/server/env', () => ({ getEnv: () => holder.env }))
 vi.mock('@/server/session', () => ({ getSessionUser: vi.fn() }))
 vi.mock('@tanstack/react-start/server', () => ({ setResponseStatus: vi.fn() }))
 
-import { getPushSettings, savePushPreferences, sendTestPush, subscribe, subscribeExpo, unsubscribe } from './index'
+import { getPushSettings, releaseExpoDevice, savePushPreferences, sendTestPush, subscribe, subscribeExpo, unsubscribe } from './index'
 import { sendPush } from './sender'
 import { sendDuePushes } from './schedule'
 import type { Db } from '@/db'
@@ -289,6 +289,24 @@ it.each([{ ttl: undefined, expected: 300 }, { ttl: 60, expected: 60 }])('sends E
   const logId = rows('SELECT id FROM push_log')[0].id
   expect(JSON.parse(init!.body as string)).toEqual({ to: token, title: expoPayload.title, priority: 'high', ttl: expected, channelId: 'questions', data: { url: `/play/quick/i1?pushId=${logId}` } })
   expect(rows('SELECT outcome, http_status FROM push_log')).toEqual([{ outcome: 'accepted', http_status: 200 }])
+})
+
+it('stops question pushes to a signed-out phone released by its Expo token alone, leaving other devices', async () => {
+  const phone = 'ExponentPushToken[signed-out-phone]'
+  const tablet = 'ExponentPushToken[tablet]'
+  await subscribeExpo({ data: { token: phone, timezone: 'UTC' } })
+  await subscribeExpo({ data: { token: tablet, timezone: 'UTC' } })
+  vi.mocked(getSessionUser).mockResolvedValue(null as never)
+  await expect(releaseExpoDevice({ data: { endpoint } })).rejects.toThrow()
+
+  await releaseExpoDevice({ data: { endpoint: phone } })
+  await releaseExpoDevice({ data: { endpoint: phone } })
+  expect(rows('SELECT endpoint FROM push_subscriptions')).toEqual([{ endpoint: tablet }])
+  expect(rows('SELECT enabled FROM push_prefs')).toEqual([{ enabled: 1 }])
+
+  await releaseExpoDevice({ data: { endpoint: tablet } })
+  expect(rows('SELECT endpoint FROM push_subscriptions')).toEqual([])
+  expect(rows('SELECT enabled FROM push_prefs')).toEqual([{ enabled: 0 }])
 })
 
 it('never follows an Expo redirect: a 3xx is logged as failed and only one request is made', async () => {

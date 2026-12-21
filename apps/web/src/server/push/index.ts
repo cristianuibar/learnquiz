@@ -156,13 +156,23 @@ export const subscribeExpo = createServerFn({ method: 'POST' }).validator(z.obje
 
 const AnyEndpointInput = z.object({ endpoint: z.union([Endpoint, ExpoToken]) })
 
+async function removeSubscription(db: Db, userId: string, endpoint: string) {
+  await db.batch([
+    db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint))),
+    db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(eq(pushPrefs.userId, userId), notExists(db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId))))),
+  ])
+}
+
 export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpointInput).handler(async ({ data }) => {
   const user = checkAccount(await getSessionUser())
+  await removeSubscription(getDb(), user.id, data.endpoint)
+  return { subscribed: false }
+})
+
+export const releaseExpoDevice = createServerFn({ method: 'POST' }).validator(z.object({ endpoint: ExpoToken })).handler(async ({ data }) => {
   const db = getDb()
-  await db.batch([
-    db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, user.id), eq(pushSubscriptions.endpoint, data.endpoint))),
-    db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(eq(pushPrefs.userId, user.id), notExists(db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, user.id))))),
-  ])
+  const owner = await db.select({ userId: pushSubscriptions.userId }).from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, data.endpoint)).get()
+  if (owner) await removeSubscription(db, owner.userId, data.endpoint)
   return { subscribed: false }
 })
 

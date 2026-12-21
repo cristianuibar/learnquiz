@@ -16,6 +16,7 @@ const fns = vi.hoisted(() => ({
   flagResult: vi.fn(),
   subscribeExpo: vi.fn(),
   unsubscribe: vi.fn(),
+  releaseExpoDevice: vi.fn(),
   transcribeAnswer: vi.fn(),
 }))
 
@@ -43,6 +44,7 @@ vi.mock('@/server/push', () => ({
   savePushPreferences: vi.fn(),
   subscribeExpo: fns.subscribeExpo,
   unsubscribe: fns.unsubscribe,
+  releaseExpoDevice: fns.releaseExpoDevice,
 }))
 vi.mock('@/server/session-fn', () => ({ acceptDisclosure: vi.fn(), getSessionFn: vi.fn() }))
 vi.mock('@/server/today', () => ({ getToday: fns.getToday }))
@@ -174,6 +176,14 @@ it('forwards the endpoint on DELETE /push/expo', async () => {
   const res = await call('/push/expo', { method: 'DELETE', body: JSON.stringify({ endpoint: 'ExponentPushToken[abc]' }), headers: auth })
   expect(res.status).toBe(200)
   expect(fns.unsubscribe).toHaveBeenCalledWith({ data: { endpoint: 'ExponentPushToken[abc]' } })
+})
+
+it('releases a signed-out device without a bearer while the account DELETE still needs one', async () => {
+  fns.releaseExpoDevice.mockResolvedValue({ subscribed: false })
+  const body = JSON.stringify({ endpoint: 'ExponentPushToken[abc]' })
+  expect((await call('/push/expo', { method: 'DELETE', body })).status).toBe(401)
+  expect((await call('/push/expo/device', { method: 'DELETE', body })).status).toBe(200)
+  expect(fns.releaseExpoDevice).toHaveBeenCalledWith({ data: { endpoint: 'ExponentPushToken[abc]' } })
 })
 
 it('transcribes a multipart recording with the path session ID, with a bearer only', async () => {
