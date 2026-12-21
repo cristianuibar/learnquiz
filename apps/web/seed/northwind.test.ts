@@ -131,10 +131,10 @@ const skeleton = () => ({ units: procedures.map((unit) => ({
 
 const reply = (value: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(value) }, finish_reason: 'stop' }] })
 const fetchModel = vi.fn<typeof fetch>()
-const shortOnly = new Set<string>()
+const clozeOnly = new Set<string>()
 beforeEach(() => {
   bindings.env.COMPANY_GENERATION_ENABLED = northwindVars('--local', {}).COMPANY_GENERATION_ENABLED
-  shortOnly.clear()
+  clozeOnly.clear()
   raw.exec('SAVEPOINT test')
   request.headers = new Headers()
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -148,10 +148,10 @@ beforeEach(() => {
     const prompt = body.messages[1].content as string
     const concept = prompt.match(/^Concept: (.+)$/m)![1]
     const quote = prompt.match(/^Quote: "([\s\S]+?)"$/m)![1]
-    if (shortOnly.has(concept)) {
+    if (clozeOnly.has(concept)) {
       return reply({ items: Array.from({ length: 6 }, (_, index) => ({
-        format: 'short', stem: `${concept}: explain the step. (${index + 1})`, options: [],
-        accepted_answers: [], model_answer: quote, explanation: quote, difficulty: 3,
+        format: 'cloze', stem: `${concept}: ____ (${index + 1})`, options: [],
+        accepted_answers: [quote], model_answer: quote, explanation: quote, difficulty: 3,
         source_quote: quote, grounded: true, bloom: 'apply',
       })) })
     }
@@ -300,27 +300,27 @@ it('refuses to overwrite an unrelated company using the reserved slug', async ()
 
 it('generates no shared questions on a resumed seed while company generation is paused', async () => {
   const secret = passwords()
-  shortOnly.add('Resolve scan mismatches')
+  clozeOnly.add('Resolve scan mismatches')
   await expect(seedNorthwind({ sopText, ...secret, now })).rejects.toMatchObject({ status: 422 })
   await Promise.all(background.splice(0))
-  shortOnly.clear()
+  clozeOnly.clear()
   const calls = fetchModel.mock.calls.length
   bindings.env.COMPANY_GENERATION_ENABLED = northwindVars('--remote', {}).COMPANY_GENERATION_ENABLED
   await expect(seedNorthwind({ sopText, ...secret, now }))
     .rejects.toMatchObject({ status: 503, message: 'Company training generation is paused until an official model path exists.' })
   expect(fetchModel).toHaveBeenCalledTimes(calls)
-  expect(raw.prepare(`SELECT DISTINCT i.format FROM items i JOIN concepts c ON c.id = i.concept_id WHERE c.name = ?`).all('Resolve scan mismatches')).toEqual([{ format: 'short' }])
+  expect(raw.prepare(`SELECT DISTINCT i.format FROM items i JOIN concepts c ON c.id = i.concept_id WHERE c.name = ?`).all('Resolve scan mismatches')).toEqual([{ format: 'cloze' }])
 })
 
 it('regenerates the critical step on rerun when no multiple-choice question was kept', async () => {
   const secret = passwords()
   // The critical concept gets no multiple-choice question from the self-check, so the seed rejects until a rerun regenerates it.
-  shortOnly.add('Resolve scan mismatches')
+  clozeOnly.add('Resolve scan mismatches')
   await expect(seedNorthwind({ sopText, ...secret, now })).rejects.toMatchObject({ status: 422 })
   await Promise.all(background.splice(0))
-  expect(raw.prepare(`SELECT DISTINCT i.format FROM items i JOIN concepts c ON c.id = i.concept_id WHERE c.name = ?`).all('Resolve scan mismatches')).toEqual([{ format: 'short' }])
+  expect(raw.prepare(`SELECT DISTINCT i.format FROM items i JOIN concepts c ON c.id = i.concept_id WHERE c.name = ?`).all('Resolve scan mismatches')).toEqual([{ format: 'cloze' }])
 
-  shortOnly.clear()
+  clozeOnly.clear()
   await expect(seedNorthwind({ sopText, ...secret, now })).resolves.toMatchObject({ slug: NORTHWIND.slug, concepts: 16 })
   expect(raw.prepare(`SELECT c.name, i.format, a.correct FROM attempts a JOIN items i ON i.id = a.item_id JOIN concepts c ON c.id = a.concept_id
     JOIN user u ON u.id = a.learner_id WHERE u.email = ? AND a.id NOT LIKE 'northwind-demo-v1:backfill-%'`).all(NORTHWIND.emails.onboarding)).toEqual([{ name: 'Resolve scan mismatches', format: 'mcq', correct: 0 }])

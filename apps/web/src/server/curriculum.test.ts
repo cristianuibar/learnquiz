@@ -225,7 +225,7 @@ it('leaves new concepts pending for the cron and generates their questions on th
     const schema = requestedSchema(init!.body).name
     if (schema === 'item_batch') {
       return modelReply({ items: Array.from({ length: 6 }, (_, i) => ({
-        format: 'short', stem: `Question ${fetchModel.mock.calls.length}-${i}?`, options: [], accepted_answers: [], model_answer: 'Scan.',
+        format: 'cloze', stem: `____ the bin. (${fetchModel.mock.calls.length}-${i})`, options: [], accepted_answers: ['Scan'], model_answer: 'Scan',
         explanation: 'The SOP requires it.', difficulty: 3, source_quote: 'Warehouse', grounded: true, bloom: 'apply',
       })) })
     }

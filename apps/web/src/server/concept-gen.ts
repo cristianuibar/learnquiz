@@ -1,16 +1,20 @@
-import { and, asc, count, eq, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, count, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import { getDb, type Db } from '@/db'
 import { concepts, items, topics, units } from '@/db/schema'
 import { utcDayStart } from '@/lib/limits'
 import { hasModel } from '@/lib/llm/client'
+import { COMPANY_FORMATS } from '@/lib/llm/prompts'
 import { generateConceptItems, ownsClaim, STALE_CLAIM_MS } from '@/server/helpers'
 import { liveConcept } from '@/server/live-concept'
 import { assertWithinCompanyCap, COMPANY_CAP_MESSAGE, companyGenerationPaused } from '@/server/model-cap'
 
 export const ITEMS_PER_CONCEPT = 6
 
-const activeItems = async (db: Db, conceptId: string) =>
-  (await db.select({ n: count() }).from(items).where(and(eq(items.conceptId, conceptId), eq(items.status, 'active'))))[0]?.n ?? 0
+const playableItems = (conceptId: string) =>
+  and(eq(items.conceptId, conceptId), eq(items.status, 'active'), inArray(items.format, COMPANY_FORMATS))
+
+const countPlayableItems = async (db: Db, conceptId: string) =>
+  (await db.select({ n: count() }).from(items).where(playableItems(conceptId)))[0]?.n ?? 0
 
 // Generates the shared questions of one company concept. The concept row is the queue message:
 // one atomic claim lets overlapping drains and retries skip work another invocation owns.
@@ -35,19 +39,19 @@ export async function processConcept(db: Db, conceptId: string): Promise<void> {
       .innerJoin(topics, eq(topics.id, concepts.topicId)).where(eq(concepts.id, conceptId))
     if (!row?.topic.orgId) throw Object.assign(new Error('Concept does not belong to a company topic.'), { status: 404 })
     const { concept, topic } = row
-    const have = await activeItems(db, conceptId)
+    const have = await countPlayableItems(db, conceptId)
     if (have < ITEMS_PER_CONCEPT) {
       await assertWithinCompanyCap(db, topic.orgId!)
       const existing = await db.select({ payloadJson: items.payloadJson }).from(items)
-        .where(and(eq(items.conceptId, conceptId), eq(items.status, 'active'))).limit(3)
+        .where(playableItems(conceptId)).limit(3)
       await generateConceptItems(db, concept, topic, {
         targetDifficulty: 3, spread: true, want: ITEMS_PER_CONCEPT - have, maxRounds: 3,
         avoidStems: existing.map((r) => (JSON.parse(r.payloadJson) as { stem: string }).stem),
         learnerId: null, orgId: topic.orgId, claimToken,
       })
     }
-    // A partial set is still ready: its questions are live, and learner sessions top it up.
-    if (await activeItems(db, conceptId)) await settle({ genStatus: 'ready', genError: null })
+    // A partial set is ready as long as company learners can play it.
+    if (await countPlayableItems(db, conceptId)) await settle({ genStatus: 'ready', genError: null })
     else await settle({ genStatus: 'failed', genError: 'Could not generate items for this concept' })
   } catch (e) {
     const status = (e as { status?: unknown }).status
@@ -60,7 +64,7 @@ export async function processConcept(db: Db, conceptId: string): Promise<void> {
     } else {
       if (typeof status !== 'number') console.error('concept generation failed', e)
       // A concept that already holds live questions stays ready; a failed re-count fails it as before.
-      const kept = await activeItems(db, conceptId).catch(() => 0)
+      const kept = await countPlayableItems(db, conceptId).catch(() => 0)
       if (kept) await settle({ genStatus: 'ready', genError: null })
       else await settle({ genStatus: 'failed', genError: typeof status === 'number' ? (e as Error).message : 'Question generation failed.' })
     }

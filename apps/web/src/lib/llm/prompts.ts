@@ -6,6 +6,8 @@ type Prompt = { system: string; user: string }
 
 export const ENABLED_FORMATS: ItemPayload['format'][] = ['mcq', 'multi', 'cloze', 'short', 'order']
 
+export const COMPANY_FORMATS: ItemPayload['format'][] = ENABLED_FORMATS.filter((format) => format !== 'short')
+
 const LEVELS = ['novice', 'beginner', 'intermediate', 'advanced', 'fluent']
 const levelLabel = (level: number) => `${level} of 5 (${LEVELS[Math.min(5, Math.max(1, Math.round(level))) - 1]})`
 
@@ -58,11 +60,14 @@ export function itemsPrompt(a: {
   spread?: boolean // placement: difficulties across 1 to 5 instead of around the target
   sourceQuote?: string | null
   sourceText?: string | null // the whole source document, for a concept whose quote no longer exists or whose document was replaced
+  formats?: ItemPayload['format'][]
   avoidStems: string[]
 }): Prompt {
-  const formats = ENABLED_FORMATS.join(', ')
-  const has = (f: ItemPayload['format']) => ENABLED_FORMATS.includes(f)
+  const allowed = a.formats ?? ENABLED_FORMATS
+  const formats = allowed.join(', ')
+  const has = (f: ItemPayload['format']) => allowed.includes(f)
   const extra = [
+    has('short') ? '- short: options is [] and accepted_answers is []. model_answer is a one or two sentence answer.' : '',
     has('multi')
       ? '- multi: 4 or 5 options with ids "a" to "e"; at least 2 have is_correct true and at least 1 has is_correct false. The stem says "Choose all that apply". Every option has feedback. accepted_answers is []. model_answer lists the correct options.'
       : '',
@@ -83,8 +88,7 @@ Write exactly 6 items for the given concept.
     }
 - mcq: 3 or 4 options with ids "a", "b", "c", "d"; exactly one has is_correct true. Every option has feedback: why it is right, or why it is wrong. Wrong options come from the listed misconceptions or other common errors. accepted_answers is [].
 - cloze: the stem contains ____ exactly once. options is []. accepted_answers lists every acceptable spelling of the blank (1 to 4 entries). Prefer a numeric blank when the source states a quantity: the blank is a whole number 0 to 999 written in digits, with the unit after the blank in the stem.
-- short: options is [] and accepted_answers is []. model_answer is a one or two sentence answer.
-${extra}- model_answer: the correct option text for mcq, the blank for cloze, or the full explanation for short.
+${extra}- model_answer: the correct option text for mcq or the blank for cloze.
 - explanation: at most 2 sentences on why the key is right.
 - ${
       a.sourceQuote && a.sourceText
