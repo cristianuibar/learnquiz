@@ -394,7 +394,6 @@ label.conf-btn:hover { background: var(--surface-sunken); }
 .oss-list { display: flex; flex-direction: column; gap: var(--space-3); }
 .oss-list > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--space-3); font-size: 15px; line-height: 22px; }
 .oss-list dt { line-height: 22px; }
-.hack { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--ink-muted); }
 
 /* ---------- Close + footer ---------- */
 .close { padding: var(--space-16) 0; }
