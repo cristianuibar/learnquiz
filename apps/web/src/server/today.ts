@@ -88,13 +88,15 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
       .where(and(
         eq(sessions.learnerId, learnerId), eq(sessions.topicId, topicId), inArray(sessions.kind, ['session', 'placement']), gte(sessions.endedAt, dayStart),
       )),
-    // Items answered today that were already known before today and are now scheduled ahead.
+    // Items answered today after an attempt in another session and now scheduled ahead.
     db.select({ n: countDistinct(attempts.itemId) }).from(attempts)
       .innerJoin(items, eq(items.id, attempts.itemId))
       .innerJoin(learnerItem, and(eq(learnerItem.itemId, attempts.itemId), eq(learnerItem.learnerId, learnerId)))
       .where(and(
         eq(attempts.learnerId, learnerId), eq(items.topicId, topicId), gte(attempts.at, dayStart), gt(learnerItem.due, now),
-        sql`exists (select 1 from ${attempts} p where p.learner_id = ${learnerId} and p.item_id = ${attempts.itemId} and p.at < ${dayStart})`,
+        sql`exists (select 1 from ${attempts} p
+          where p.learner_id = ${learnerId} and p.item_id = ${attempts.itemId}
+            and p.at < ${attempts.at} and p.session_id <> ${attempts.sessionId})`,
       )).get(),
     db.select({ at: min(learnerItem.due) }).from(learnerItem)
       .innerJoin(items, eq(items.id, learnerItem.itemId))
