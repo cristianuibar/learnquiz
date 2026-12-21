@@ -67,9 +67,21 @@ export function deriveBrand(color: string): BrandThemes {
   const problem = brandProblem(color)
   if (problem) throw new Error(problem)
   const [hue, saturation, lightness] = hsl(color)
+  let lightTintLightness = 0.92
+  let lightTint = hex(hue, saturation, lightTintLightness)
+  while (contrast(color, lightTint) < 4.5) {
+    lightTintLightness = Math.min(1, lightTintLightness + 0.001)
+    lightTint = hex(hue, saturation, lightTintLightness)
+  }
+  let darkTintLightness = 0.18
+  let darkTint = hex(hue, saturation, darkTintLightness)
+  while (contrast(darkTint, colors['surface-page'][1]) > 1.25) {
+    darkTintLightness -= 0.001
+    darkTint = hex(hue, saturation, darkTintLightness)
+  }
   let darkLightness = lightness
   let dark = color
-  while (contrast(dark, colors['surface-page'][1]) < 4.5 || contrast(dark, onBrand(dark)) < 4.5) {
+  while ([colors['surface-page'][1], onBrand(dark), darkTint].some((ground) => contrast(dark, ground) < 4.5)) {
     darkLightness = Math.min(1, darkLightness + 0.001)
     dark = hex(hue, saturation, darkLightness)
   }
@@ -77,13 +89,13 @@ export function deriveBrand(color: string): BrandThemes {
     light: {
       brand: color,
       brandHover: hex(hue, saturation, lightness * 0.88),
-      brandTint: hex(hue, saturation, 0.92),
+      brandTint: lightTint,
       onBrand: onBrand(color),
     },
     dark: {
       brand: dark,
       brandHover: hex(hue, saturation, Math.min(1, darkLightness * 1.12)),
-      brandTint: hex(hue, saturation, 0.18),
+      brandTint: darkTint,
       onBrand: onBrand(dark),
     },
   }
