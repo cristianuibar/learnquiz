@@ -630,6 +630,24 @@ describe('getToday', () => {
   })
 
   describe('playable', () => {
+    it('uses the topic and status index for both item lookups on a building poll', async () => {
+      role()
+      place()
+      basics()
+      concept('c2', 'un1', 'pending')
+
+      using prepare = vi.spyOn(raw, 'prepare')
+      const today = await getToday()
+      expect(today).toMatchObject({ role: { building: { ready: 1, total: 2 } }, plan: { playable: true } })
+
+      // Explain the actual rolePlayable and stored-concepts queries, excluding joins by item ID.
+      const plans = prepare.mock.calls
+        .filter(([sql]) => /\bfrom "?items\b/i.test(sql))
+        .map(([sql]) => raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail))
+      const indexed = expect.arrayContaining(['SEARCH items USING INDEX items_topic_status_idx (topic_id=? AND status=?)'])
+      expect(plans).toEqual([indexed, indexed])
+    })
+
     it('is false for a placed personal topic with nothing due and an empty frontier', async () => {
       personal()
       place()

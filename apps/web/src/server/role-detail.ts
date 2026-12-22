@@ -9,6 +9,7 @@ import { conceptQueuePaused } from '@/server/concept-gen'
 import { httpError } from '@/server/helpers'
 import { companyGenerationPaused } from '@/server/model-cap'
 import { releaseStaleBuild } from '@/server/role-curriculum'
+import { documentUnused } from '@/server/role-document-upload'
 
 export type RoleDetail = {
   org: { slug: string; name: string }
@@ -24,6 +25,7 @@ export type RoleDetail = {
     version: number
     createdAt: number
     status: typeof sources.$inferSelect.status
+    unused: boolean
     error: string | null
     sizeBytes: number | null
     pageCount: number | null
@@ -55,6 +57,7 @@ export const getRoleDetail = createServerFn({ method: 'GET' })
       db.select({
         id: sources.id, title: sources.title, kind: sources.kind, version: sources.version, createdAt: sources.createdAt, status: sources.status, error: sources.error,
         sizeBytes: sources.sizeBytes, pageCount: sources.pageCount, chars: sql<number>`length(${sources.bodyText})`, uploaderName: user.name,
+        unused: documentUnused(db, role.topicId, sources.id).mapWith(Boolean),
       })
         .from(sources)
         .leftJoin(user, eq(user.id, sources.uploadedBy))

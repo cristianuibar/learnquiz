@@ -4,7 +4,7 @@ import { and, asc, eq, isNull, lt, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { type Db, getDb } from '@/db'
 import { concepts, sources, topics, units } from '@/db/schema'
-import { chatJson, DailyCapError, LlmError } from '@/lib/llm/client'
+import { chatJson, DailyCapError, hasModel, LlmError } from '@/lib/llm/client'
 import { procedurePrompt } from '@/lib/llm/prompts'
 import { ProcedureGraph } from '@/lib/llm/schemas'
 import { httpError } from '@/server/helpers'
@@ -66,6 +66,7 @@ export const getUnitProcedure = createServerFn({ method: 'GET' })
     const meta = { title: documents[0]!.title, version: documents[0]!.version }
     const key = sourcesKey(documents)
     if (stored?.sources === key) return { status: 'ready', graph: stored.graph, source: meta }
+    if (!hasModel('procedure')) return null
 
     // A company flowchart is not built while company generation is paused; a stale one is not shown either.
     if ((topic.orgId || topic.jobRoleId) && companyGenerationPaused()) return null

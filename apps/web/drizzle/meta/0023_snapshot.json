@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f09c57f0-44c0-477c-95b5-36c2b6ac0254",
+  "id": "9249ea99-a455-49f1-956f-133685a1f6af",
   "prevId": "be13f77e-e174-41ed-b6b6-a1b5115a008c",
   "tables": {
     "attempts": {
@@ -629,7 +629,16 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "items_topic_status_idx": {
+          "name": "items_topic_status_idx",
+          "columns": [
+            "topic_id",
+            "status"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -1496,13 +1505,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "release_hash": {
-          "name": "release_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "created_at": {

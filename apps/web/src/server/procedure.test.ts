@@ -52,6 +52,7 @@ const run = (sql: string, ...args: (string | number | null)[]) => raw.prepare(sq
 beforeEach(() => {
   raw.exec('BEGIN')
   boundary.learnerId = 'learner'
+  boundary.env.LLM_MODEL = 'muse-spark-1.3'
   boundary.env.COMPANY_GENERATION_ENABLED = 'true'
   fetchModel.mockReset().mockImplementation(async () => Response.json({ choices: [{ message: { content: JSON.stringify(graph) }, finish_reason: 'stop' }] }))
   vi.stubGlobal('fetch', fetchModel)
@@ -90,6 +91,20 @@ it('returns null without a model call or claim when no concept has a usable sour
   expect(await getUnitProcedure({ data: { unitId: 'unit' } })).toBeNull()
   expect(fetchModel).not.toHaveBeenCalled()
   expect(raw.prepare('SELECT procedure_started_at AS s FROM units').get()).toEqual({ s: null })
+})
+
+it('serves only current flowcharts without claiming generation when no procedure model is available', async () => {
+  boundary.env.LLM_MODEL = ''
+  const changes = raw.prepare('SELECT total_changes() AS count')
+  const before = changes.get()
+  expect(await getUnitProcedure({ data: { unitId: 'unit' } })).toBeNull()
+  expect(changes.get()).toEqual(before)
+
+  run('UPDATE units SET procedure_json = ?', JSON.stringify({ sources: 'src@3', graph }))
+  expect(await getUnitProcedure({ data: { unitId: 'unit' } })).toMatchObject({ status: 'ready', graph })
+  run('UPDATE sources SET version = 4')
+  expect(await getUnitProcedure({ data: { unitId: 'unit' } })).toBeNull()
+  expect(fetchModel).not.toHaveBeenCalled()
 })
 
 it('refuses a learner without access', async () => {

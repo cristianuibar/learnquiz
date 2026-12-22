@@ -1,0 +1,1 @@
+CREATE INDEX `items_topic_status_idx` ON `items` (`topic_id`,`status`);
