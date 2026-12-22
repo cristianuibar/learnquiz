@@ -548,6 +548,21 @@ describe('learner practice and unit unlocks', () => {
     vi.useRealTimers()
   })
 
+  it('starts a personal placement with three stored questions when no model is configured', async () => {
+    seedFrontier(raw, 3, false)
+    const env = getEnv()
+    const profile = env.LLM_PROFILE
+    env.LLM_PROFILE = undefined
+    const base = vi.mocked(chatJson).getMockImplementation()!
+    vi.mocked(chatJson).mockImplementation((await vi.importActual<typeof import('@/lib/llm/client')>('@/lib/llm/client')).chatJson)
+    onTestFinished(() => { env.LLM_PROFILE = profile; vi.mocked(chatJson).mockImplementation(base) })
+
+    const { sessionId } = await startPlacement({ data: { topicId: 't1' } })
+    const view = await getSession({ data: { sessionId } })
+    expect(['i1', 'i2', 'i3']).toContain(view.item?.id)
+    expect(chatJson).not.toHaveBeenCalled()
+  })
+
   it('leaves ungradable short answers out of reviews and the due count when no model is configured', async () => {
     seedFrontier(raw, 1, true)
     const short = JSON.stringify({ format: 'short', stem: 'Why subtract?', options: [], accepted_answers: [], model_answer: 'To isolate x.', explanation: '', difficulty: 1, source_quote: null, grounded: false, bloom: 'apply' })
