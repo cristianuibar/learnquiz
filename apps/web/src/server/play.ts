@@ -16,6 +16,7 @@ import { chatJson, chatJsonWithModel, DailyCapError, hasModel, jobModel, MODEL_U
 import { gradePrompt } from '@/lib/llm/prompts'
 import { Grade, type ItemPayload } from '@/lib/llm/schemas'
 import { plural } from '@/lib/utils'
+import { canGenerateQuestions } from '@/server/concept-gen'
 import { dueCount, gradesShortAnswers } from '@/server/due'
 import { asItem, chunks, ensureConceptItems, httpError, insertIf, targetFor } from '@/server/helpers'
 import { liveConcept } from '@/server/live-concept'
@@ -196,15 +197,16 @@ export const startPlacement = createServerFn({ method: 'POST' })
     if (!picks.length) throw httpError('This topic has no concepts', 409)
 
     // A failed concept keeps the others' stored items, so a retry only regenerates what is missing.
-    // Role topics are never generated per learner: they place on the stored items of every concept.
-    const sources = topic.jobRoleId !== null ? conceptRows : picks
-    const generated = topic.jobRoleId !== null
+    const storedOnly = topic.jobRoleId !== null || !canGenerateQuestions()
+    const sources = storedOnly ? conceptRows : picks
+    const generated = storedOnly
       ? await Promise.all(sources.map((c) => storedItems(db, learnerId, topic.id, c.id)))
       : await Promise.all(
         picks.map((c) => ensureConceptItems(db, learnerId, c, topic, { targetDifficulty: PLACEMENT.start, spread: true, sessionId })),
       )
     const pool = generated.flatMap((list, i) => list.map((it) => ({ id: it.id, conceptId: sources[i].id, difficulty: it.difficultyPrior })))
     if (!pool.length && topic.jobRoleId !== null) throw httpError(await preparingMessage(db, topic.jobRoleId), 409)
+    if (!pool.length && storedOnly) throw httpError(MODEL_UNAVAILABLE_MESSAGE, 503)
     const first = pickNext(PLACEMENT.start, pool, [])
     if (!first) throw httpError('Could not generate placement questions', 502)
 
