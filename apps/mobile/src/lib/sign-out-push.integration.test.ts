@@ -2,6 +2,7 @@
 // and session store, with fresh module state per test. Only the native stores
 // and fetch are fakes.
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }))
+jest.mock('expo', () => ({ uuid: { v4: () => jest.requireActual<typeof import('node:crypto')>('node:crypto').randomUUID() } }))
 const mockKv = new Map<string, string>()
 jest.mock('expo-sqlite/kv-store', () => {
   const values = mockKv
@@ -42,6 +43,8 @@ async function enrolledPhone(pushTokenRead: () => Promise<string | null>) {
   return { ...m, events, calls }
 }
 
+afterEach(() => { jest.useRealTimers() })
+
 test('a push unregistration that hangs on the keystore still signs the learner out', async () => {
   // The merged signOut() waits on this read before any local cleanup.
   const phone = await enrolledPhone(() => new Promise(() => {}))
@@ -67,58 +70,184 @@ test('a working push unregistration signs out once, through the normal path', as
   await expect(phone.kv.getJSON('lq:today:user-a')).resolves.toBeNull()
 })
 
-test.each([
-  { failure: 'the phone is offline', recovery: 'the app restarts' },
-  { failure: 'the server fails the DELETE', recovery: 'the learner returns to the app' },
-])('a sign-out while $failure still ends push delivery once $recovery', async ({ failure, recovery }) => {
-  const endpoint = 'ExponentPushToken[abc]'
-  const saved = new Map([['lq.token', 'token-a'], ['lq.push-token', endpoint]])
-  const subscriptions = new Set([endpoint])
-  let recovered = false
-  const releases: RequestInit[] = []
+const phoneToken = 'ExponentPushToken[abc]'
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+function sharedPhone() {
+  jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+  const saved = new Map<string, string>()
+  const server = {
+    online: true, failing: [] as string[], loseReplies: false, refuseWrites: false,
+    registration: null as { owner: string; credential: string } | null,
+  }
+  const releases: { endpoint: string; credential: string }[] = []
   mockKv.clear()
-  mockKv.set('lq:push-token', 'true')
-  const respond = (status: number) =>
-    ({ ok: status < 400, status, text: async () => '{}', headers: { get: () => null } }) as unknown as Response
+  const respond = (status: number, body: unknown = {}) =>
+    ({ ok: status < 400, status, text: async () => JSON.stringify(body), headers: { get: () => null } }) as unknown as Response
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
-    if (!recovered && failure === 'the phone is offline') throw new TypeError('Network request failed')
-    if (init.method !== 'DELETE') return respond(200)
-    if (!recovered) return respond(503)
-    const bearer = (init.headers as Record<string, string>).Authorization
-    if (!String(url).endsWith('/push/expo/device') && !bearer) return respond(401)
-    subscriptions.delete(JSON.parse(String(init.body)).endpoint)
-    releases.push(init)
+    if (!server.online) throw new TypeError('Network request failed')
+    const route = `${init.method} ${new URL(url).pathname.replace('/api/v1', '')}`
+    const body = init.body ? JSON.parse(String(init.body)) : {}
+    const owner = /^Bearer token-(.+)-\d+$/.exec((init.headers as Record<string, string>).Authorization ?? '')?.[1]
+    if (server.failing.includes(route)) return respond(503)
+    if (route === 'POST /api/auth/sign-in/email') return respond(200, { token: `token-${body.email}-${Math.random().toString().slice(2)}`, user: { id: body.email } })
+    if (route === 'PUT /push/expo') {
+      if (!owner) return respond(401)
+      server.registration = { owner, credential: body.credential }
+      if (server.loseReplies) throw new TypeError('Network request failed')
+    }
+    if (route === 'DELETE /push/expo') {
+      if (!owner) return respond(401)
+      if (server.registration?.owner === owner) server.registration = null
+    }
+    if (route === 'DELETE /push/expo/device') {
+      releases.push(body)
+      if (body.endpoint === phoneToken && body.credential === server.registration?.credential) server.registration = null
+    }
     return respond(200)
   }) as unknown as typeof fetch
-  const launch = () => {
+  const launch = async () => {
     jest.resetModules()
     const secure: jest.Mocked<typeof import('expo-secure-store')> = require('expo-secure-store')
     secure.getItemAsync.mockImplementation(async (key) => saved.get(key) ?? null)
-    secure.setItemAsync.mockImplementation(async (key, value) => { saved.set(key, value) })
+    secure.setItemAsync.mockImplementation(async (key, value) => {
+      if (server.refuseWrites) throw new Error('Keystore unavailable')
+      saved.set(key, value)
+    })
     secure.deleteItemAsync.mockImplementation(async (key) => { saved.delete(key) })
     const listen = jest.spyOn(require('react-native').AppState, 'addEventListener')
     const auth: typeof import('./auth') = require('./auth')
     const store: typeof import('./session-store') = require('./session-store')
-    return { auth, store, changeState: listen.mock.calls[0][1] as (state: string) => void }
+    const push: typeof import('./push') = require('./push')
+    const changeState = listen.mock.calls[0][1] as (state: string) => void
+    listen.mockRestore()
+    await auth.loadToken()
+    const notifications = {
+      AndroidImportance: { HIGH: 6 }, AndroidNotificationVisibility: { PUBLIC: 1 },
+      setNotificationChannelAsync: async () => null,
+      requestPermissionsAsync: async () => ({ status: 'granted' }),
+      getPermissionsAsync: async () => ({ status: 'granted' }),
+      getExpoPushTokenAsync: async () => ({ data: phoneToken }),
+    }
+    return {
+      auth, store,
+      enable: () => push.enablePush({ notifications, isDevice: true, platform: 'android', projectId: 'project', timezone: 'UTC' }),
+      returnToApp: async () => { changeState('active'); await settle() },
+    }
   }
-  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  return { saved, server, releases, launch }
+}
 
-  const phone = launch()
-  await phone.auth.loadToken()
+test.each([
+  { failure: 'the phone is offline', recovery: 'the app restarts' },
+  { failure: 'the server fails the DELETE', recovery: 'the learner returns to the app' },
+])('a sign-out while $failure still ends push delivery once $recovery', async ({ failure, recovery }) => {
+  const { saved, server, releases, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  expect(server.registration?.owner).toBe('ana')
+
+  if (failure === 'the phone is offline') server.online = false
+  else server.failing = ['DELETE /push/expo', 'DELETE /push/expo/device']
   await phone.store.endSession(1_000)
+  await settle()
   expect(phone.auth.getToken()).toBeNull()
-  expect(saved.has('lq.token')).toBe(false)
+  expect([...saved.keys()]).toEqual(['lq.push-release'])
   expect(mockKv.size).toBe(0)
-  expect(subscriptions.has(endpoint)).toBe(true)
+  expect(server.registration?.owner).toBe('ana')
 
-  recovered = true
-  if (recovery === 'the app restarts') await launch().auth.loadToken()
-  else phone.changeState('active')
+  server.online = true
+  server.failing = []
+  if (recovery === 'the app restarts') await launch()
+  else await phone.returnToApp()
   await settle()
-  expect(subscriptions.has(endpoint)).toBe(false)
+  expect(server.registration).toBeNull()
   expect(saved.size).toBe(0)
-
-  phone.changeState('active')
-  await settle()
+  await phone.returnToApp()
   expect(releases).toHaveLength(1)
+})
+
+test('an offline sign-out ends push delivery when the connection returns while the app stays open', async () => {
+  const { saved, server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  await jest.advanceTimersByTimeAsync(120_000)
+  expect(server.registration?.owner).toBe('ana')
+  server.online = true
+  await jest.advanceTimersByTimeAsync(60_000)
+  expect(server.registration).toBeNull()
+  expect(saved.size).toBe(0)
+})
+
+test('a sign-out still ends push delivery after a restart when secure storage refused every write', async () => {
+  const { server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  server.refuseWrites = true
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  expect(phone.auth.getToken()).toBeNull()
+  server.refuseWrites = false
+  server.online = true
+  await launch()
+  await settle()
+  expect(server.registration).toBeNull()
+})
+
+test('a registration whose reply was lost is still released after an offline sign-out', async () => {
+  const { server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  server.loseReplies = true
+  await phone.enable()
+  expect(server.registration?.owner).toBe('ana')
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  server.online = true
+  await phone.returnToApp()
+  expect(server.registration).toBeNull()
+})
+
+test('the previous learner is released even when the next learner cannot register this phone', async () => {
+  const { server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  server.failing = ['DELETE /push/expo', 'DELETE /push/expo/device', 'PUT /push/expo']
+  await phone.store.endSession(1_000)
+  await phone.auth.signIn('bob', 'password')
+  await phone.enable()
+  await settle()
+  expect(server.registration?.owner).toBe('ana')
+  server.failing = ['PUT /push/expo']
+  await phone.returnToApp()
+  expect(server.registration).toBeNull()
+})
+
+test('a late release for the previous learner leaves the next learner registered', async () => {
+  const { saved, server, releases, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  server.failing = ['DELETE /push/expo', 'DELETE /push/expo/device']
+  await phone.store.endSession(1_000)
+  await phone.auth.signIn('bob', 'password')
+  await phone.enable()
+  server.failing = []
+  await phone.returnToApp()
+  expect(releases).toHaveLength(1)
+  expect(server.registration?.owner).toBe('bob')
+
+  await phone.store.endSession(1_000)
+  await settle()
+  expect(server.registration).toBeNull()
+  expect(saved.size).toBe(0)
 })

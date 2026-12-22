@@ -1,5 +1,6 @@
 import { Platform } from 'react-native'
 import { PUSH_TOKEN_KEY, type PushPermission } from './push-prompt'
+import { tokenFingerprint } from './token-fingerprint'
 
 export type EnableResult = 'granted' | 'denied' | 'unavailable'
 export type RetryResult = EnableResult | 'idle'
@@ -30,7 +31,7 @@ export interface PushDeps {
   projectId?: string | null
   secure?: PushSecureStore
   store?: PushStore
-  putExpoToken?: (body: { token: string; timezone: string }) => Promise<unknown>
+  putExpoToken?: (body: { token: string; timezone: string; credential: string }) => Promise<unknown>
   deleteExpoToken?: (body: { endpoint: string }, timeoutMs: number) => Promise<unknown>
   getAuthToken?: () => string | null
   timezone?: string
@@ -50,6 +51,7 @@ const ENABLE_TIMEOUT_MS = 15_000
 const MAX_FOREGROUND_RETRIES = 3
 const RETRY_WINDOW_MS = 60 * 60_000
 const RETRY_BACKOFF_MS = 15_000
+const MAX_RELEASE_BACKOFF_MS = 60_000
 let generation = 0
 let cachedToken: string | null | undefined
 // Keep only in memory after a 401; local storage still clears immediately.
@@ -57,7 +59,10 @@ let unregisterToken: { endpoint: string; userId: string | null } | null = null
 let pushUserId: string | null = null
 let writes: Promise<unknown> = Promise.resolve()
 const registrations = new Set<Promise<unknown>>()
-let releasing: Promise<void> | null = null
+type Release = { endpoint: string; credential: string; session: string }
+let releasing: Promise<void> = Promise.resolve()
+let releaseTimer: ReturnType<typeof setTimeout> | undefined
+let releaseFailures = 0
 
 function persist<T>(task: () => Promise<T>): Promise<T> {
   const next = writes.then(task, task)
@@ -86,25 +91,32 @@ function timezone(deps: PushDeps): string {
 function enrolled(marker: unknown): boolean {
   return marker === true || (!!marker && typeof marker === 'object' && (marker as { pending?: unknown }).pending === true)
 }
-async function readReleases(deps: PushDeps): Promise<string[]> {
+async function readReleases(deps: PushDeps): Promise<Release[]> {
   const raw = await secure(deps).getItemAsync(PUSH_RELEASE_KEY)
   if (!raw) return []
   try {
     const saved: unknown = JSON.parse(raw)
-    return Array.isArray(saved) ? saved.filter((endpoint) => typeof endpoint === 'string') : []
+    return Array.isArray(saved) ? saved : []
   } catch { return [] }
 }
-function keepRelease(deps: PushDeps, endpoint: string): Promise<void> {
+function heldBy(release: Release | undefined, bearer: string | null): release is Release {
+  return !!release && bearer != null && release.session === tokenFingerprint(bearer)
+}
+function holdRelease(deps: PushDeps, endpoint: string, bearer: string): Promise<string> {
   return persist(async () => {
     const saved = await readReleases(deps)
-    if (!saved.includes(endpoint)) await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify([...saved, endpoint]))
+    const last = saved.at(-1)
+    if (heldBy(last, bearer) && last.endpoint === endpoint) return last.credential
+    const credential: string = require('expo').uuid.v4()
+    await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify([...saved, { endpoint, credential, session: tokenFingerprint(bearer) }]))
+    return credential
   })
 }
-function dropRelease(deps: PushDeps, endpoint: string): Promise<void> {
+function dropReleases(deps: PushDeps, done: (release: Release) => boolean): Promise<void> {
   return persist(async () => {
     const saved = await readReleases(deps)
-    if (!saved.includes(endpoint)) return
-    const left = saved.filter((other) => other !== endpoint)
+    const left = saved.filter((release) => !done(release))
+    if (left.length === saved.length) return
     if (left.length) await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify(left))
     else await secure(deps).deleteItemAsync(PUSH_RELEASE_KEY)
   })
@@ -158,13 +170,13 @@ async function postToken(deps: PushDeps, token: string): Promise<void> {
   rememberForUnregister(pushUserId, token)
   const gen = generation
   const bearer = authToken(deps)
-  const body = { token, timezone: timezone(deps) }
-  const request = Promise.resolve(releasing).then(async () => {
-    if (!current(deps, gen, bearer)) throw new Error('The session changed before registration.')
+  const request = (async () => {
+    const credential = bearer && await holdRelease(deps, token, bearer)
+    if (!credential || !current(deps, gen, bearer)) throw new Error('The session changed before registration.')
+    const body = { token, timezone: timezone(deps), credential }
     if (deps.putExpoToken) await deps.putExpoToken(body)
     else await require('./api').api('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 })
-    await dropRelease(deps, token).catch(() => undefined)
-  })
+  })()
   registrations.add(request)
   try { await request } finally { registrations.delete(request) }
 }
@@ -272,7 +284,7 @@ async function retryBeforeDeadline(deps: PushDeps, gen: number, signal: AbortSig
     const retry = await persist(async () => {
       if (!live()) return null
       const marker = await store(deps).getJSON<Partial<PendingRetry> | true>(PUSH_TOKEN_KEY)
-      if (!enrolled(marker) || marker === true) return null
+      if (!enrolled(marker) || (marker === true && heldBy((await readReleases(deps)).at(-1), bearer))) return null
       const pending = marker as Partial<PendingRetry>
       const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0
       const now = Date.now()
@@ -343,25 +355,30 @@ export function observePushForeground(
 }
 
 export function releasePush(deps: PushDeps = {}): Promise<void> {
-  if (releasing) return releasing
-  const sent = [...registrations]
-  const run = (async () => {
-    await Promise.allSettled(sent)
-    await writes
-    const endpoints = await readReleases(deps)
-    if (!endpoints.length) return
-    const bearer = deps.getAuthToken ? deps.getAuthToken() : await require('./auth').loadToken()
-    const registered = bearer ? await secure(deps).getItemAsync(PUSH_SECURE_KEY) : null
-    for (const endpoint of endpoints) {
-      if (endpoint === registered) continue
-      try {
-        await require('./api').api('/push/expo/device', { method: 'DELETE', body: { endpoint }, timeoutMs: 5_000 })
-        await dropRelease(deps, endpoint)
-      } catch { continue }
-    }
-  })().catch(() => undefined).finally(() => { releasing = null })
-  releasing = run
-  return run
+  releasing = releasing.then(() => sendReleases(deps)).catch(() => undefined)
+  return releasing
+}
+
+async function sendReleases(deps: PushDeps): Promise<void> {
+  clearTimeout(releaseTimer)
+  await Promise.allSettled([...registrations])
+  await writes
+  const saved = await readReleases(deps)
+  if (!saved.length) return
+  const bearer = deps.getAuthToken ? deps.getAuthToken() : await require('./auth').loadToken()
+  const due = saved.filter((release, index) => index < saved.length - 1 || !heldBy(release, bearer))
+  let failed = false
+  for (const { endpoint, credential } of due) {
+    try {
+      await require('./api').api('/push/expo/device', { method: 'DELETE', body: { endpoint, credential }, timeoutMs: 5_000 })
+      await dropReleases(deps, (release) => release.credential === credential)
+    } catch { failed = true }
+  }
+  releaseFailures = failed ? releaseFailures + 1 : 0
+  if (failed) {
+    const delay = Math.min(MAX_RELEASE_BACKOFF_MS, RETRY_BACKOFF_MS * 2 ** (releaseFailures - 1))
+    releaseTimer = setTimeout(() => { void releasePush(deps) }, delay)
+  }
 }
 
 // A synchronous empty result preserves immediate logout when storage is absent.
@@ -379,29 +396,28 @@ export function unregisterPush(deps: PushDeps = {}): Promise<void> | null {
   catch { return null }
   return (async () => {
     let endpoint = knownToken ?? null
-    let settled = false
+    let deleted = false
     try {
       const enrolledHere = enrolled(await marker)
       // Finish an already sent PUT before DELETE so it cannot recreate the row.
       await Promise.allSettled([...registrations])
       await writes
       if (!endpoint && enrolledHere) endpoint = await secure(deps).getItemAsync(PUSH_SECURE_KEY)
-      const kept = endpoint ? keepRelease(deps, endpoint).then(() => true, () => false) : false
-      if (endpoint && pushUserId === userId && authToken(deps)) {
+      const bearer = authToken(deps)
+      if (endpoint && pushUserId === userId && bearer) {
         try {
           const body = { endpoint }
           if (deps.deleteExpoToken) await deps.deleteExpoToken(body, 5_000)
           else await require('./api').api('/push/expo', { method: 'DELETE', body, timeoutMs: 5_000 })
-          settled = true
-          await dropRelease(deps, endpoint)
+          deleted = true
+          await dropReleases(deps, (release) => release.endpoint === endpoint && heldBy(release, bearer))
         } catch { /* Server failure never prevents local logout. */ }
       }
-      settled = await kept || settled
       await forget(deps, enrolledHere || endpoint != null)
     } catch {
       await forget(deps, endpoint != null)
     } finally {
-      if (settled && unregisterToken?.endpoint === endpoint) unregisterToken = null
+      if (deleted && unregisterToken?.endpoint === endpoint) unregisterToken = null
     }
   })()
 }

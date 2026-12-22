@@ -1,0 +1,1 @@
+ALTER TABLE `push_subscriptions` ADD `release_hash` text;

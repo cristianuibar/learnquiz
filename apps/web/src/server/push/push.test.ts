@@ -11,6 +11,7 @@ const holder = vi.hoisted(() => ({ db: null as unknown, env: {} as Record<string
 // Fake only transport, request authentication, Worker bindings, and external HTTP.
 // Validation, authorization, SQL, VAPID signing and encryption all run for real.
 vi.mock('@tanstack/react-start', () => ({
+  createServerOnlyFn: (fn: unknown) => fn,
   createServerFn: () => ({
     handler: (fn: () => unknown) => fn,
     validator: (schema: z.ZodType) => ({ handler: (fn: (input: { data: unknown }) => unknown) => async (input: { data: unknown }) => fn({ data: schema.parse(input.data) }) }),
@@ -21,7 +22,8 @@ vi.mock('@/server/env', () => ({ getEnv: () => holder.env }))
 vi.mock('@/server/session', () => ({ getSessionUser: vi.fn() }))
 vi.mock('@tanstack/react-start/server', () => ({ setResponseStatus: vi.fn() }))
 
-import { getPushSettings, releaseExpoDevice, savePushPreferences, sendTestPush, subscribe, subscribeExpo, unsubscribe } from './index'
+import { handleV1 } from '../api-v1'
+import { getPushSettings, savePushPreferences, sendTestPush, subscribe, subscribeExpo, unsubscribe } from './index'
 import { sendPush } from './sender'
 import { sendDuePushes } from './schedule'
 import type { Db } from '@/db'
@@ -291,22 +293,73 @@ it.each([{ ttl: undefined, expected: 300 }, { ttl: 60, expected: 60 }])('sends E
   expect(rows('SELECT outcome, http_status FROM push_log')).toEqual([{ outcome: 'accepted', http_status: 200 }])
 })
 
-it('stops question pushes to a signed-out phone released by its Expo token alone, leaving other devices', async () => {
-  const phone = 'ExponentPushToken[signed-out-phone]'
-  const tablet = 'ExponentPushToken[tablet]'
-  await subscribeExpo({ data: { token: phone, timezone: 'UTC' } })
-  await subscribeExpo({ data: { token: tablet, timezone: 'UTC' } })
+const phone = 'ExponentPushToken[shared-phone]'
+const v1 = async (method: string, path: string, body: unknown, signedIn = false) => {
+  const response = await handleV1(new Request(`http://localhost/api/v1${path}`, { method, body: JSON.stringify(body), headers: signedIn ? { authorization: 'Bearer test' } : {} }))
+  return { status: response.status, body: await response.json() }
+}
+const register = (user: typeof staff, credential?: string, target = phone) => {
+  vi.mocked(getSessionUser).mockResolvedValue(user as never)
+  return v1('PUT', '/push/expo', { token: target, timezone: 'UTC', credential }, true)
+}
+const release = (credential: string, target = phone) => {
   vi.mocked(getSessionUser).mockResolvedValue(null as never)
-  await expect(releaseExpoDevice({ data: { endpoint } })).rejects.toThrow()
+  return v1('DELETE', '/push/expo/device', { endpoint: target, credential })
+}
 
-  await releaseExpoDevice({ data: { endpoint: phone } })
-  await releaseExpoDevice({ data: { endpoint: phone } })
-  expect(rows('SELECT endpoint FROM push_subscriptions')).toEqual([{ endpoint: tablet }])
-  expect(rows('SELECT enabled FROM push_prefs')).toEqual([{ enabled: 1 }])
+it('releases a signed-out phone with its credential, leaving the learner their other devices', async () => {
+  const [phoneCredential, tabletCredential] = [crypto.randomUUID(), crypto.randomUUID()]
+  const tablet = 'ExponentPushToken[tablet]'
+  await register(learner, phoneCredential)
+  await register(learner, tabletCredential, tablet)
+  await register(staff, crypto.randomUUID(), 'ExponentPushToken[staff-phone]')
+  expect(JSON.stringify(rows('SELECT * FROM push_subscriptions'))).not.toContain(phoneCredential)
 
-  await releaseExpoDevice({ data: { endpoint: tablet } })
-  expect(rows('SELECT endpoint FROM push_subscriptions')).toEqual([])
-  expect(rows('SELECT enabled FROM push_prefs')).toEqual([{ enabled: 0 }])
+  await release(tabletCredential)
+  expect(rows('SELECT COUNT(*) AS n FROM push_subscriptions')).toEqual([{ n: 3 }])
+  expect(await release(phoneCredential)).toEqual({ status: 200, body: { subscribed: false } })
+  expect(rows("SELECT endpoint FROM push_subscriptions WHERE user_id = 'learner'")).toEqual([{ endpoint: tablet }])
+  expect(rows("SELECT enabled FROM push_prefs WHERE user_id = 'learner'")).toEqual([{ enabled: 1 }])
+
+  await release(tabletCredential, tablet)
+  expect(rows('SELECT user_id FROM push_subscriptions')).toEqual([{ user_id: 'staff' }])
+  expect(rows('SELECT user_id, enabled FROM push_prefs ORDER BY user_id')).toEqual([{ user_id: 'learner', enabled: 0 }, { user_id: 'staff', enabled: 1 }])
+})
+
+it.each([
+  { next: 'another learner', user: learner, credential: crypto.randomUUID() },
+  { next: 'the same learner', user: staff, credential: crypto.randomUUID() },
+  { next: 'an app version that sends no credential', user: learner, credential: undefined },
+])('a stale credential changes nothing once $next has registered the phone', async ({ user, credential }) => {
+  const stale = crypto.randomUUID()
+  await register(staff, stale)
+  await register(user, credential)
+  const before = [rows('SELECT * FROM push_subscriptions'), rows('SELECT * FROM push_prefs')]
+  const answer = await release(stale)
+  expect([rows('SELECT * FROM push_subscriptions'), rows('SELECT * FROM push_prefs')]).toEqual(before)
+  expect(answer).toEqual(await release(crypto.randomUUID(), 'ExponentPushToken[unknown]'))
+  expect(answer).toEqual({ status: 200, body: { subscribed: false } })
+})
+
+it('keeps a registration without a credential working until its learner signs out', async () => {
+  await register(learner)
+  await release(crypto.randomUUID())
+  expect(rows('SELECT user_id, release_hash FROM push_subscriptions')).toEqual([{ user_id: 'learner', release_hash: null }])
+  vi.mocked(getSessionUser).mockResolvedValue(learner as never)
+  await v1('DELETE', '/push/expo', { endpoint: phone }, true)
+  expect(rows('SELECT * FROM push_subscriptions')).toEqual([])
+})
+
+it('leaves phone endpoints out of the push settings and still skips the browser prompt', async () => {
+  raw.exec(`INSERT INTO sessions (id, learner_id, topic_id, kind, started_at, ended_at) VALUES ('s-prompt', 'learner', 't-prompt', 'session', 0, 1)`)
+  raw.exec(`INSERT INTO attempts (id, learner_id, session_id, item_id, concept_id, at, answer_json, correct, score, confidence, response_ms, rating, p_known_before, p_known_after)
+    VALUES ('a-prompt', 'learner', 's-prompt', 'i-prompt', 'c-prompt', 0, '{}', 1, 1, 'sure', 1, 3, 0.5, 0.6)`)
+  vi.mocked(getSessionUser).mockResolvedValue(learner as never)
+  expect(await getPushSettings()).toMatchObject({ endpoints: [], canPrompt: true })
+  await register(learner, crypto.randomUUID())
+  expect(await getPushSettings()).toMatchObject({ endpoints: [], canPrompt: false })
+  await subscribe({ data: { endpoint, keys } })
+  expect(await getPushSettings()).toMatchObject({ endpoints: [endpoint] })
 })
 
 it('never follows an Expo redirect: a 3xx is logged as failed and only one request is made', async () => {

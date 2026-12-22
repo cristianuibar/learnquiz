@@ -1,3 +1,5 @@
+import { inspect } from 'node:util'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { handleV1 } from './api-v1'
@@ -178,12 +180,17 @@ it('forwards the endpoint on DELETE /push/expo', async () => {
   expect(fns.unsubscribe).toHaveBeenCalledWith({ data: { endpoint: 'ExponentPushToken[abc]' } })
 })
 
-it('releases a signed-out device without a bearer while the account DELETE still needs one', async () => {
-  fns.releaseExpoDevice.mockResolvedValue({ subscribed: false })
-  const body = JSON.stringify({ endpoint: 'ExponentPushToken[abc]' })
-  expect((await call('/push/expo', { method: 'DELETE', body })).status).toBe(401)
-  expect((await call('/push/expo/device', { method: 'DELETE', body })).status).toBe(200)
-  expect(fns.releaseExpoDevice).toHaveBeenCalledWith({ data: { endpoint: 'ExponentPushToken[abc]' } })
+it('keeps bound query values out of the server log when a device release fails', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const endpoint = 'ExponentPushToken[abc]'
+  fns.releaseExpoDevice.mockRejectedValue(new DrizzleQueryError('delete from "push_subscriptions" where "endpoint" = ?', [endpoint], new Error('D1_ERROR: database is locked')))
+  const res = await call('/push/expo/device', { method: 'DELETE', body: JSON.stringify({ endpoint, credential: 'c' }) })
+  expect(res.status).toBe(500)
+  expect(await res.json()).toEqual({ error: 'Internal error' })
+  const logged = inspect(log.mock.calls, { depth: null })
+  expect(logged).toContain('database is locked')
+  expect(logged).not.toContain(endpoint)
+  log.mockRestore()
 })
 
 it('transcribes a multipart recording with the path session ID, with a bearer only', async () => {

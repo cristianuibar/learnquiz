@@ -2,6 +2,7 @@ import { tokenFingerprint } from './token-fingerprint'
 import { PUSH_TOKEN_KEY, SKIPS_KEY, readPromptCounts, recordSkip } from './push-prompt'
 
 jest.mock('./kv', () => ({ getJSON: jest.fn(), setJSON: jest.fn(), remove: jest.fn() }))
+jest.mock('expo', () => ({ uuid: { v4: () => jest.requireActual<typeof import('node:crypto')>('node:crypto').randomUUID() } }))
 
 type PushModule = typeof import('./push')
 
@@ -113,7 +114,7 @@ test('enable order is channel -> permission -> token -> post', async () => {
     lockscreenVisibility: 'public-mock',
   })
   expect(notifications.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: 'proj-1' })
-  expect(putExpoToken).toHaveBeenCalledWith({ token: 'ExponentPushToken[abc]', timezone: 'America/New_York' })
+  expect(putExpoToken).toHaveBeenCalledWith({ token: 'ExponentPushToken[abc]', timezone: 'America/New_York', credential: expect.any(String) })
   expect(secure.data.get(push.PUSH_SECURE_KEY)).toBe('ExponentPushToken[abc]')
   expect(store.data.get(PUSH_TOKEN_KEY)).toBe(true)
   expect(await readPromptCounts(store)).toMatchObject({ registered: true })
@@ -143,7 +144,7 @@ test('an Android emulator with Google Play services asks for permission and regi
   const { push, order, putExpoToken, secure, deps } = setup({ isDevice: false, platform: 'android' })
   await expect(push.enablePush(deps)).resolves.toBe('granted')
   expect(order).toEqual(['channel', 'permission', 'token', 'post'])
-  expect(putExpoToken).toHaveBeenCalledWith({ token: 'ExponentPushToken[abc]', timezone: 'America/New_York' })
+  expect(putExpoToken).toHaveBeenCalledWith({ token: 'ExponentPushToken[abc]', timezone: 'America/New_York', credential: expect.any(String) })
   expect(secure.data.get(push.PUSH_SECURE_KEY)).toBe('ExponentPushToken[abc]')
 })
 
@@ -169,6 +170,7 @@ test('pending token retries on the next foreground, including after restart', as
   expect(second.putExpoToken).toHaveBeenCalledWith({
     token: 'ExponentPushToken[abc]',
     timezone: 'America/New_York',
+    credential: expect.any(String),
   })
   expect(second.store.data.get(PUSH_TOKEN_KEY)).toBe(true)
 })
@@ -252,7 +254,7 @@ test('clearPushLocal drops the marker and secure token for the 401 path', async 
   const { push, secure, store, deps } = setup()
   await push.enablePush(deps)
   await push.clearPushLocal(deps)
-  expect(secure.data.size).toBe(0)
+  expect(secure.data.has(push.PUSH_SECURE_KEY)).toBe(false)
   expect(store.data.get(PUSH_TOKEN_KEY)).toBeUndefined()
 })
 
@@ -442,13 +444,14 @@ test('real 401 cleanup removes the secure push token locally without a DELETE', 
 })
 
 test('a registration 401 cannot deadlock cleanup or restore its pending marker', async () => {
+  jest.useFakeTimers()
   const s = authHarness(null)
   s.secure.data.delete('lq.push-token')
   await s.auth.loadToken()
   s.fetch.mockImplementation(async () => jsonResponse(401, { error: 'Expired' }))
   await expect(s.push.enablePush()).resolves.toBe('granted')
   expect(s.auth.getToken()).toBeNull()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
 })
 
@@ -467,7 +470,7 @@ test('auth startup wires foreground retry after restart without requesting permi
   expect(s.fetch).toHaveBeenCalledTimes(1)
   expect(s.fetch.mock.calls[0][1]).toMatchObject({ method: 'PUT', headers: { Authorization: 'Bearer bearer' } })
   expect(s.fetch.mock.calls[0][0]).toMatch(/\/api\/v1\/push\/expo$/)
-  const body = { token: 'ExponentPushToken[abc]', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC' }
+  const body = { token: 'ExponentPushToken[abc]', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC', credential: expect.any(String) }
   expect(JSON.parse(s.fetch.mock.calls[0][1].body as string)).toEqual(body)
   expect(api).toHaveBeenCalledWith('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 })
   expect(s.store.data.get(PUSH_TOKEN_KEY)).toBe(true)
@@ -480,7 +483,7 @@ test('enable sends the real PUT payload with a five-second API timeout', async (
   const api = jest.spyOn(s.client, 'api')
   await s.auth.loadToken()
   await expect(s.push.enablePush()).resolves.toBe('granted')
-  const body = { token: 'ExponentPushToken[abc]', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC' }
+  const body = { token: 'ExponentPushToken[abc]', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC', credential: expect.any(String) }
   expect(api).toHaveBeenCalledWith('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 })
   expect(s.fetch.mock.calls[0][0]).toMatch(/\/api\/v1\/push\/expo$/)
   expect(s.fetch.mock.calls[0][1]).toMatchObject({ method: 'PUT', headers: { Authorization: 'Bearer bearer' } })
@@ -497,7 +500,7 @@ test('late failed registration cannot restore a marker after logout', async () =
   await s.push.clearPushLocal(s.deps)
   rejectPost(new Error('Offline'))
   await enabling
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
 })
 
@@ -548,60 +551,6 @@ test('signOut still clears local credentials if DELETE returns 401', async () =>
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
 })
 
-test('a pending release never removes the subscription of the next learner who enables this phone', async () => {
-  const s = authHarness()
-  let owner: string | null = 'learner-a'
-  let releaseWorks = false
-  s.fetch.mockImplementation(async (url, init) => {
-    if (url.endsWith('/sign-in/email')) return jsonResponse(200, { token: 'bearer-b', user: { id: 'learner-b' } })
-    if (url.endsWith('/push/expo') && init.method === 'PUT') { owner = 'learner-b'; return jsonResponse(200, {}) }
-    if (init.method === 'DELETE') {
-      if (!releaseWorks) return jsonResponse(503, { error: 'Unavailable' })
-      owner = null
-    }
-    return jsonResponse(200, {})
-  })
-  await s.auth.loadToken()
-  await s.auth.signOut()
-  await s.auth.signIn('other@example.com', 'password')
-  s.foreground('active')
-  await flush()
-  expect(owner).toBe('learner-a')
-  await expect(s.push.enablePush()).resolves.toBe('granted')
-  releaseWorks = true
-  s.foreground('active')
-  await flush()
-  expect(owner).toBe('learner-b')
-  expect(s.store.data.get(PUSH_TOKEN_KEY)).toBe(true)
-})
-
-test('a registration waits for a release already on its way to the server', async () => {
-  const s = authHarness()
-  let owner: string | null = 'learner-a'
-  let finishRelease!: () => void
-  s.fetch.mockImplementation(async (url, init) => {
-    if (url.endsWith('/sign-in/email')) return jsonResponse(200, { token: 'bearer-b', user: { id: 'learner-b' } })
-    if (url.endsWith('/push/expo/device')) {
-      await new Promise<void>((resolve) => { finishRelease = resolve })
-      owner = null
-    } else if (url.endsWith('/push/expo')) {
-      if (init.method === 'DELETE') return jsonResponse(503, { error: 'Unavailable' })
-      owner = 'learner-b'
-    }
-    return jsonResponse(200, {})
-  })
-  await s.auth.loadToken()
-  await s.auth.signOut()
-  await s.auth.signIn('other@example.com', 'password')
-  s.foreground('background')
-  await flush()
-  const enabling = s.push.enablePush()
-  await flush()
-  finishRelease()
-  await expect(enabling).resolves.toBe('granted')
-  expect(owner).toBe('learner-b')
-})
-
 test.each(['rejects', 'returns no token'])('foreground recovers after granted token lookup %s', async (failure) => {
   const s = authHarness(null)
   s.secure.data.delete('lq.push-token')
@@ -639,12 +588,16 @@ test('foreground token recovery stops after three failed attempts, including aft
   expect(restarted.notifications.getExpoPushTokenAsync).not.toHaveBeenCalled()
 })
 
-test('a foreground event with a confirmed marker never PUTs again', async () => {
+test('a registration confirmed without a release credential registers once more, then never again', async () => {
   const s = authHarness(true)
   await s.auth.loadToken()
   s.foreground('active')
   await flush()
-  expect(s.fetch).not.toHaveBeenCalled()
+  s.foreground('active')
+  await flush()
+  expect(s.fetch).toHaveBeenCalledTimes(1)
+  expect(s.fetch.mock.calls[0][1].method).toBe('PUT')
+  expect(JSON.parse(s.fetch.mock.calls[0][1].body as string)).toMatchObject({ credential: expect.any(String) })
   expect(s.notifications.getExpoPushTokenAsync).not.toHaveBeenCalled()
   expect(s.store.data.get(PUSH_TOKEN_KEY)).toBe(true)
 })
@@ -676,7 +629,7 @@ async function expiredPhone(warm = false) {
   s.fetch.mockImplementation(async () => jsonResponse(401, { error: 'Expired' }))
   await expect(s.client.api('/today')).rejects.toMatchObject({ status: 401 })
   expect(s.auth.getToken()).toBeNull()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
   expect(s.store.data.has('lq:session')).toBe(false)
   return s
@@ -706,13 +659,14 @@ test.each([
   s.fetch.mockImplementation(async () => jsonResponse(200, { token: 'renewed-bearer', user: { id: userId } }))
   await s.auth.signIn(`${userId}@example.com`, 'password')
   await s.auth.signOut()
-  const deletions = s.fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')
+  const deletions = s.fetch.mock.calls.filter(([url, init]) => url.endsWith('/push/expo') && init.method === 'DELETE')
   expect(deletions).toHaveLength(deletes ? 1 : 0)
   if (deletes) {
     expect(deletions[0][1].headers).toMatchObject({ Authorization: 'Bearer renewed-bearer' })
     expect(JSON.parse(deletions[0][1].body as string)).toEqual({ endpoint: 'ExponentPushToken[abc]' })
   }
   expect(s.auth.getToken()).toBeNull()
+  await flush()
   expect(s.secure.data.size).toBe(0)
 })
 
@@ -833,7 +787,7 @@ test.each([false, true])('retained unregister endpoint cannot move to another le
   s.push.setPushUser('learner-b')
   await s.push.unregisterPush({ ...s.deps, getAuthToken: () => 'another-users-bearer' })
   expect(s.deleteExpoToken).not.toHaveBeenCalled()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
 })
 
 test('retained endpoint unregisters for the same learner with a renewed bearer', async () => {

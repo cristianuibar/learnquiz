@@ -282,6 +282,7 @@ export const pushSubscriptions = sqliteTable('push_subscriptions', {
   endpoint: text('endpoint').notNull().unique(),
   p256dh: text('p256dh').notNull(),
   auth: text('auth').notNull(),
+  releaseHash: text('release_hash'),
   createdAt: integer('created_at').notNull(),
 }, (t) => [index('push_subscriptions_user_idx').on(t.userId)])
 
