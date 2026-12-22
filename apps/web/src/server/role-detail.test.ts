@@ -98,13 +98,14 @@ const read = () => detail.getRoleDetail({ data: { slug: 'northwind', roleId: 'pi
 const conceptRow = (id: string) => raw.prepare('SELECT name, summary, critical FROM concepts WHERE id = ?').get(id)
 
 it('gives an admin the role documents newest first and its units with concept generation status', async () => {
+  raw.exec("UPDATE concepts SET source_id = 'old' WHERE id = 'scan-bin'")
   const result = await read()
   expect(result.org).toEqual({ slug: 'northwind', name: 'northwind' })
   expect(result.readOnly).toBe(false)
   expect(result.role).toMatchObject({ id: 'picker', name: 'Warehouse picker', topicId: 'picker-topic', topicStatus: 'ready' })
   expect(result.documents).toEqual([
-    { id: 'new', title: 'Packing SOP', kind: 'text', version: 2, createdAt: 2000, status: 'ready', error: null, sizeBytes: null, pageCount: null, chars: 4, uploaderName: 'Owner Name' },
-    { id: 'old', title: 'Receiving SOP', kind: 'text', version: 1, createdAt: 1000, status: 'ready', error: null, sizeBytes: null, pageCount: null, chars: 15, uploaderName: null },
+    { id: 'new', unused: true, title: 'Packing SOP', kind: 'text', version: 2, createdAt: 2000, status: 'ready', error: null, sizeBytes: null, pageCount: null, chars: 4, uploaderName: 'Owner Name' },
+    { id: 'old', unused: false, title: 'Receiving SOP', kind: 'text', version: 1, createdAt: 1000, status: 'ready', error: null, sizeBytes: null, pageCount: null, chars: 15, uploaderName: null },
   ])
   expect(result.role.people).toBe(2)
   expect(result.units).toEqual([{ id: 'picker-unit', name: 'Picking', summary: 'Pick orders.', concepts: [
