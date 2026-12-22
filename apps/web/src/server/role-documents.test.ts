@@ -34,6 +34,7 @@ import { previewRetireRoleDocument, removeRoleDocument, RETIRE_PAUSED, retireRol
 import { REPLACE_PAUSED } from './role-document-upload'
 
 let sqlite: DatabaseSync
+let afterBatch: (() => void) | undefined
 // One-shot hook: runs just before the next SQL statement that starts with the given prefix.
 let beforeSql: { prefix: string; fn: () => void } | null = null
 beforeAll(() => {
@@ -65,11 +66,13 @@ beforeAll(() => {
   }
   state.db = drizzle(async (sql, params, method) => run(sql, params, method), async (queries) => {
     sqlite.exec('SAVEPOINT batch')
+    let results
     try {
-      const results = queries.map((query) => run(query.sql, query.params, query.method))
+      results = queries.map((query) => run(query.sql, query.params, query.method))
       sqlite.exec('RELEASE batch')
-      return results
     } catch (error) { sqlite.exec('ROLLBACK TO batch; RELEASE batch'); throw error }
+    afterBatch?.()
+    return results
   }, { schema: { ...schema, ...authSchema } })
 })
 beforeEach(() => {
@@ -85,6 +88,7 @@ beforeEach(() => {
   state.background = []
   state.model = { LLM_PROFILE: 'baseten', LLM_BASE_URL: 'https://llm.example', LLM_MODEL: 'text-model' }
   beforeSql = null
+  afterBatch = undefined
 })
 afterEach(() => sqlite.exec('ROLLBACK'))
 afterAll(() => sqlite.close())
@@ -195,7 +199,7 @@ it('replaces a draft document nothing cites or asks about yet while no question 
     .toEqual([{ id: 'src-1', version: 1, retired: 1 }, { id: result.sourceId, version: 2, retired: 0 }])
 })
 
-it('refuses a replacement while no question model is configured when a question is saved against the document after the check', async () => {
+it.each(['active', 'retired'])('refuses a replacement when a question blocks the insert and is %s at the refusal check', async (status) => {
   sqlite.prepare("INSERT INTO sources (id, topic_id, kind, title, body_text, version, status, created_at) VALUES ('src-1', 'topic-role-a', 'text', 'Dock rules', 'Wear a vest on the dock.', 1, 'ready', 1)").run()
   sqlite.prepare("INSERT INTO units (id, topic_id, `order`, name) VALUES ('unit-1', 'topic-role-a', 0, 'Unit')").run()
   sqlite.prepare("INSERT INTO concepts (id, topic_id, unit_id, `order`, name, summary, source_id, source_quote, gen_status) VALUES ('con-1', 'topic-role-a', 'unit-1', 0, 'Vests', 'Vests', null, 'wear a vest', 'ready')").run()
@@ -204,9 +208,12 @@ it('refuses a replacement while no question model is configured when a question 
     sqlite.prepare("INSERT INTO items (id, concept_id, topic_id, format, payload_json, source_id, source_version, status, created_at) VALUES ('item-1', 'con-1', 'topic-role-a', 'mcq', '{}', 'src-1', 1, 'active', 1)").run()
     return {}
   })
+  if (status === 'retired') {
+    afterBatch = () => sqlite.exec("UPDATE items SET status = 'retired' WHERE id = 'item-1'")
+  }
   await expect(uploadRoleDocument({ data: form({ replacesId: 'src-1', file: textPdf() }) })).rejects.toMatchObject({ status: 503, message: REPLACE_PAUSED })
   expect(sqlite.prepare('SELECT id, retired_at FROM sources').all()).toEqual([{ id: 'src-1', retired_at: null }])
-  expect(itemStatus()).toEqual({ 'item-1': 'active' })
+  expect(itemStatus()).toEqual({ 'item-1': status })
   expect(state.bucket.delete).toHaveBeenCalledWith(state.bucket.put.mock.calls[0][0])
 })
 
@@ -280,7 +287,8 @@ it.each([
   const result = action === 'replace'
     ? uploadRoleDocument({ data: form({ replacesId: 'src-2', text: 'New text.' }) })
     : retireRoleDocument({ data: { ...ids, sourceId: 'src-2' } })
-  await expect(result).rejects.toMatchObject({ status: 503, message: 'Documents behind built training cannot be replaced or retired while company training generation is paused.' })
+  const message = action === 'replace' ? REPLACE_PAUSED : 'Documents behind built training cannot be replaced or retired while company training generation is paused.'
+  await expect(result).rejects.toMatchObject({ status: 503, message })
   expect(beforeSql).toBeNull()
   expect(sqlite.prepare("SELECT retired_at FROM sources WHERE id = 'src-2'").get()).toEqual({ retired_at: null })
 })
