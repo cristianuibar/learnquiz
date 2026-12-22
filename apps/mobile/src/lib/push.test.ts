@@ -55,6 +55,7 @@ function setup(overrides: {
   storeInitial?: Record<string, unknown>
 } = {}) {
   const push = loadPush()
+  globalThis.fetch = jest.fn(async () => jsonResponse(200, {})) as typeof globalThis.fetch
   const order: string[] = []
   const notifications = {
     AndroidImportance: { HIGH: 'high-mock' },
@@ -73,15 +74,16 @@ function setup(overrides: {
     }),
   }
   const secure = memoryStrings(overrides.secureInitial)
+  jest.doMock('expo-secure-store', () => secure)
   const store = memoryStore(overrides.storeInitial)
   const putExpoToken = jest.fn(async () => {
     order.push('post')
     if (overrides.putFails) throw new Error('Offline')
-    return { subscribed: true }
+    return { subscribed: true, releasable: true }
   })
   const deleteExpoToken = jest.fn(async () => {
     if (overrides.deleteFails) throw new Error('Offline')
-    return { subscribed: false }
+    return { subscribed: false, released: true }
   })
   const deps = {
     notifications,
@@ -401,7 +403,7 @@ function authHarness(marker: unknown = true) {
   client = require('./api')
   const fetch = jest.fn(async (_url: string, init: RequestInit) => {
     events.push(init.method ?? 'GET')
-    return jsonResponse(200, {})
+    return jsonResponse(200, { releasable: true })
   })
   globalThis.fetch = fetch as typeof globalThis.fetch
   return { auth, push, client, secure, store, events, fetch, notifications, source, foreground }
@@ -438,7 +440,7 @@ test('real 401 cleanup removes the secure push token locally without a DELETE', 
   s.fetch.mockImplementation(async () => jsonResponse(401, { error: 'Expired' }))
   await expect(s.client.api('/today')).rejects.toMatchObject({ status: 401 })
   expect(s.auth.getToken()).toBeNull()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
   expect(s.fetch).toHaveBeenCalledTimes(1)
 })
@@ -516,7 +518,7 @@ test('cleanup wins over a SecureStore write already in flight', async () => {
   const clearing = s.push.clearPushLocal(s.deps)
   finishWrite()
   await Promise.all([enabling, clearing])
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
   expect(s.putExpoToken).not.toHaveBeenCalled()
 })
@@ -525,7 +527,7 @@ test('unregister waits for an in-flight PUT before deleting the server subscript
   const s = setup()
   let finishPost!: () => void
   s.putExpoToken.mockImplementationOnce(() => new Promise((resolve) => {
-    finishPost = () => resolve({ subscribed: true })
+    finishPost = () => resolve({ subscribed: true, releasable: true })
   }))
   const enabling = s.push.enablePush(s.deps)
   await flush()
@@ -591,6 +593,7 @@ test('foreground token recovery stops after three failed attempts, including aft
 test('a registration confirmed without a release credential registers once more, then never again', async () => {
   const s = authHarness(true)
   await s.auth.loadToken()
+  s.push.setPushUser('learner-a')
   s.foreground('active')
   await flush()
   s.foreground('active')
@@ -667,7 +670,8 @@ test.each([
   }
   expect(s.auth.getToken()).toBeNull()
   await flush()
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
+  expect(s.secure.data.has('lq.push-release')).toBe(!deletes)
 })
 
 test('a sign-in without a confirmed learner cannot delete the retained endpoint', async () => {
@@ -687,9 +691,9 @@ test('an endpoint retained without a known owner is removed at the next confirme
   await s.auth.loadToken()
   s.fetch.mockImplementation(async () => jsonResponse(401, { error: 'Expired' }))
   await expect(s.client.api('/today')).rejects.toMatchObject({ status: 401 })
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.fetch.mock.calls.some(([, init]) => init.method === 'DELETE')).toBe(false)
-  s.fetch.mockImplementation(async () => jsonResponse(200, { token: 'renewed-bearer', user: { id: 'learner-a' } }))
+  s.fetch.mockImplementation(async () => jsonResponse(200, { token: 'renewed-bearer', user: { id: 'learner-a' }, released: true }))
   await s.auth.signIn('learner@example.com', 'password')
   await s.auth.signOut()
   const deletions = s.fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')
@@ -722,7 +726,7 @@ test('network PUT failures back off and remain retryable beyond the token budget
     await jest.advanceTimersByTimeAsync(delay)
   }
   expect(s.putExpoToken).toHaveBeenCalledTimes(5)
-  s.putExpoToken.mockResolvedValueOnce({ subscribed: true })
+  s.putExpoToken.mockResolvedValueOnce({ subscribed: true, releasable: true })
   await expect(s.push.retryPendingPush(s.deps)).resolves.toBe('granted')
   expect(s.putExpoToken).toHaveBeenCalledTimes(6)
   expect(s.notifications.getExpoPushTokenAsync).toHaveBeenCalledTimes(1)
@@ -812,7 +816,7 @@ test('a learner change while unregister waits never deletes the previous endpoin
   s.push.setPushUser('learner-a')
   let finishPost!: () => void
   s.putExpoToken.mockImplementationOnce(() => new Promise((resolve) => {
-    finishPost = () => resolve({ subscribed: true })
+    finishPost = () => resolve({ subscribed: true, releasable: true })
   }))
   const enabling = s.push.enablePush(s.deps)
   await flush()

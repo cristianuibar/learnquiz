@@ -1,5 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
-import { and, eq, isNotNull, ne, notExists, exists, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, ne, notExists, exists, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { describeWindow, formatMinute, type PushSchedule } from '@learnquiz/api/schedule'
 import { getDb, type Db } from '@/db'
@@ -162,19 +162,20 @@ export const subscribeExpo = createServerFn({ method: 'POST' }).validator(z.obje
     db.insert(pushPrefs).values({ userId: user.id, enabled: true, paused: false, startMinute: seed.startMinute, endMinute: seed.endMinute, timezone: seed.timezone, updatedAt: now })
       .onConflictDoUpdate({ target: pushPrefs.userId, set: { enabled: true, updatedAt: now } }),
   ])
-  return { subscribed: true }
+  return { subscribed: true, releasable: releaseHash !== null }
 })
 
 const AnyEndpointInput = z.object({ endpoint: z.union([Endpoint, ExpoToken]) })
 
-export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpointInput).handler(async ({ data }) => {
+export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpointInput.extend({ legacyOnly: z.boolean().optional() })).handler(async ({ data }) => {
   const user = checkAccount(await getSessionUser())
   const db = getDb()
-  await db.batch([
-    db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, user.id), eq(pushSubscriptions.endpoint, data.endpoint))),
+  const [released] = await db.batch([
+    db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, user.id), eq(pushSubscriptions.endpoint, data.endpoint),
+      data.legacyOnly ? isNull(pushSubscriptions.releaseHash) : undefined)).returning({ id: pushSubscriptions.id }),
     db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(eq(pushPrefs.userId, user.id), notExists(db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, user.id))))),
   ])
-  return { subscribed: false }
+  return { subscribed: false, released: released.length > 0 }
 })
 
 export const releaseExpoDevice = createServerFn({ method: 'POST' }).validator(z.object({ endpoint: ExpoToken, credential: ReleaseCredential })).handler(async ({ data }) => {
@@ -182,7 +183,7 @@ export const releaseExpoDevice = createServerFn({ method: 'POST' }).validator(z.
   const registration = and(eq(pushSubscriptions.endpoint, data.endpoint), eq(pushSubscriptions.releaseHash, await hashCredential(data.credential)))
   await db.batch([
     db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(
-      exists(db.select().from(pushSubscriptions).where(and(registration, eq(pushSubscriptions.userId, pushPrefs.userId)))),
+      eq(pushPrefs.userId, db.select({ userId: pushSubscriptions.userId }).from(pushSubscriptions).where(registration)),
       notExists(db.select().from(pushSubscriptions).where(and(eq(pushSubscriptions.userId, pushPrefs.userId), ne(pushSubscriptions.endpoint, data.endpoint)))),
     )),
     db.delete(pushSubscriptions).where(registration),

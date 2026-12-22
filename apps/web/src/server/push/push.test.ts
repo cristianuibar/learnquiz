@@ -341,12 +341,26 @@ it.each([
   expect(answer).toEqual({ status: 200, body: { subscribed: false } })
 })
 
-it('keeps a registration without a credential working until its learner signs out', async () => {
+it('acknowledges only a registration it can release later', async () => {
+  expect((await register(learner, crypto.randomUUID())).body).toEqual({ subscribed: true, releasable: true })
+  expect((await register(learner)).body).toEqual({ subscribed: true, releasable: false })
+})
+
+it('releases a registration without a credential for its own learner only, never a newer one', async () => {
+  const legacy = { endpoint: phone, legacyOnly: true }
   await register(learner)
   await release(crypto.randomUUID())
+  vi.mocked(getSessionUser).mockResolvedValue(staff as never)
+  expect((await v1('DELETE', '/push/expo', legacy, true)).body).toEqual({ subscribed: false, released: false })
   expect(rows('SELECT user_id, release_hash FROM push_subscriptions')).toEqual([{ user_id: 'learner', release_hash: null }])
-  vi.mocked(getSessionUser).mockResolvedValue(learner as never)
-  await v1('DELETE', '/push/expo', { endpoint: phone }, true)
+  expect(rows("SELECT enabled FROM push_prefs WHERE user_id = 'learner'")).toEqual([{ enabled: 1 }])
+
+  await register(learner, crypto.randomUUID())
+  expect((await v1('DELETE', '/push/expo', legacy, true)).body).toEqual({ subscribed: false, released: false })
+  expect(rows('SELECT COUNT(*) AS n FROM push_subscriptions')).toEqual([{ n: 1 }])
+
+  await register(learner)
+  expect((await v1('DELETE', '/push/expo', legacy, true)).body).toEqual({ subscribed: false, released: true })
   expect(rows('SELECT * FROM push_subscriptions')).toEqual([])
 })
 

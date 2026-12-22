@@ -1,3 +1,5 @@
+import { tokenFingerprint } from './token-fingerprint'
+
 // endSession() against the merged sign-out: the real auth, push (#500), api, kv
 // and session store, with fresh module state per test. Only the native stores
 // and fetch are fakes.
@@ -77,10 +79,11 @@ function sharedPhone() {
   jest.useFakeTimers({ doNotFake: ['setImmediate'] })
   const saved = new Map<string, string>()
   const server = {
-    online: true, failing: [] as string[], loseReplies: false, refuseWrites: false,
-    registration: null as { owner: string; credential: string } | null,
+    online: true, outdated: false, failing: [] as string[], loseReplies: false, refuseWrites: false, refuseReads: false, delayRelease: false,
+    registration: null as { owner: string; credential: string | null } | null,
   }
   const releases: { endpoint: string; credential: string }[] = []
+  const delayed: (() => void)[] = []
   mockKv.clear()
   const respond = (status: number, body: unknown = {}) =>
     ({ ok: status < 400, status, text: async () => JSON.stringify(body), headers: { get: () => null } }) as unknown as Response
@@ -91,25 +94,38 @@ function sharedPhone() {
     const owner = /^Bearer token-(.+)-\d+$/.exec((init.headers as Record<string, string>).Authorization ?? '')?.[1]
     if (server.failing.includes(route)) return respond(503)
     if (route === 'POST /api/auth/sign-in/email') return respond(200, { token: `token-${body.email}-${Math.random().toString().slice(2)}`, user: { id: body.email } })
+    if (route === 'GET /session') return owner ? respond(200, { user: { id: owner, name: owner, isAnonymous: false }, needsDisclosure: false }) : respond(401)
     if (route === 'PUT /push/expo') {
       if (!owner) return respond(401)
-      server.registration = { owner, credential: body.credential }
+      server.registration = { owner, credential: server.outdated ? null : body.credential }
       if (server.loseReplies) throw new TypeError('Network request failed')
+      return respond(200, server.outdated ? { subscribed: true } : { subscribed: true, releasable: true })
     }
     if (route === 'DELETE /push/expo') {
       if (!owner) return respond(401)
-      if (server.registration?.owner === owner) server.registration = null
+      const released = server.registration?.owner === owner && (server.outdated || !body.legacyOnly || server.registration.credential === null)
+      if (released) server.registration = null
+      return respond(200, server.outdated ? { subscribed: false } : { subscribed: false, released })
     }
     if (route === 'DELETE /push/expo/device') {
+      if (server.outdated) return respond(404)
+      const deliver = () => {
+        if (body.endpoint === phoneToken && body.credential && body.credential === server.registration?.credential) server.registration = null
+      }
       releases.push(body)
-      if (body.endpoint === phoneToken && body.credential === server.registration?.credential) server.registration = null
+      if (server.delayRelease) { delayed.push(deliver); throw new TypeError('Network request failed') }
+      deliver()
+      return respond(200, { subscribed: false })
     }
     return respond(200)
   }) as unknown as typeof fetch
   const launch = async () => {
     jest.resetModules()
     const secure: jest.Mocked<typeof import('expo-secure-store')> = require('expo-secure-store')
-    secure.getItemAsync.mockImplementation(async (key) => saved.get(key) ?? null)
+    secure.getItemAsync.mockImplementation(async (key) => {
+      if (server.refuseReads && key === 'lq.push-release') throw new Error('Keystore unavailable')
+      return saved.get(key) ?? null
+    })
     secure.setItemAsync.mockImplementation(async (key, value) => {
       if (server.refuseWrites) throw new Error('Keystore unavailable')
       saved.set(key, value)
@@ -131,11 +147,28 @@ function sharedPhone() {
     }
     return {
       auth, store,
+      open: async () => {
+        jest.useRealTimers()
+        process.env.RNTL_SKIP_AUTO_CLEANUP = 'true'
+        const { render }: typeof import('@testing-library/react-native') = require('@testing-library/react-native')
+        const { createElement }: typeof import('react') = require('react')
+        await render(createElement(store.SessionProvider, { children: null }))
+        await settle()
+        ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+        jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+      },
       enable: () => push.enablePush({ notifications, isDevice: true, platform: 'android', projectId: 'project', timezone: 'UTC' }),
       returnToApp: async () => { changeState('active'); await settle() },
     }
   }
-  return { saved, server, releases, launch }
+  const install = () => {
+    saved.set('lq.token', 'token-ana-1')
+    saved.set('lq.push-token', phoneToken)
+    mockKv.set('lq:push-token', 'true')
+    mockKv.set('lq:session', JSON.stringify({ user: { id: 'ana', name: 'ana', isAnonymous: false }, needsDisclosure: false, branding: null, owner: tokenFingerprint('token-ana-1') }))
+    server.registration = { owner: 'ana', credential: null }
+  }
+  return { saved, server, releases, delayed, launch, install }
 }
 
 test.each([
@@ -250,4 +283,145 @@ test('a late release for the previous learner leaves the next learner registered
   await settle()
   expect(server.registration).toBeNull()
   expect(saved.size).toBe(0)
+})
+
+test('an installed phone registers again with a credential once its session is confirmed', async () => {
+  const { server, launch, install } = sharedPhone()
+  install()
+  const phone = await launch()
+  await phone.open()
+  expect(server.registration).toEqual({ owner: 'ana', credential: expect.any(String) })
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  server.online = true
+  await phone.returnToApp()
+  expect(server.registration).toBeNull()
+})
+
+test.each([
+  { before: 'its learner is known', prepare: () => {} },
+  { before: 'no session was ever confirmed on it', prepare: () => { mockKv.delete('lq:session') } },
+  { before: 'secure storage refuses every write', prepare: (server: { refuseWrites: boolean }) => { server.refuseWrites = true } },
+])('an installed phone signed out offline when $before is released by its own learner only', async ({ prepare }) => {
+  const { saved, server, releases, launch, install } = sharedPhone()
+  install()
+  let phone = await launch()
+  prepare(server)
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  expect(phone.auth.getToken()).toBeNull()
+
+  server.refuseWrites = false
+  server.online = true
+  phone = await launch()
+  await settle()
+  await phone.auth.signIn('bob', 'password')
+  await phone.open()
+  expect(server.registration).toEqual({ owner: 'ana', credential: null })
+  await phone.store.endSession(1_000)
+  await phone.auth.signIn('ana', 'password')
+  await phone.returnToApp()
+  await settle()
+  expect(server.registration).toBeNull()
+  expect(saved.has('lq.push-release')).toBe(false)
+  expect(releases).toEqual([])
+})
+
+test('a registration that the server did not acknowledge is repeated until it does', async () => {
+  const { server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  server.outdated = true
+  await phone.enable()
+  expect(server.registration).toEqual({ owner: 'ana', credential: null })
+  await phone.returnToApp()
+  server.outdated = false
+  await jest.advanceTimersByTimeAsync(60_000)
+  await phone.returnToApp()
+  expect(server.registration).toEqual({ owner: 'ana', credential: expect.any(String) })
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  server.online = true
+  await phone.returnToApp()
+  expect(server.registration).toBeNull()
+})
+
+test.each([
+  { reply: 'carried no acknowledgement', loseReplies: false },
+  { reply: 'was lost', loseReplies: true },
+])('a registration on an outdated server whose reply $reply stays releasable by its learner', async ({ loseReplies }) => {
+  const { saved, server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  server.outdated = true
+  server.loseReplies = loseReplies
+  await phone.enable()
+  server.online = false
+  await phone.store.endSession(1_000)
+  await settle()
+  server.outdated = false
+  server.online = true
+  await phone.returnToApp()
+  expect(server.registration).toEqual({ owner: 'ana', credential: null })
+  await phone.auth.signIn('ana', 'password')
+  await phone.returnToApp()
+  await settle()
+  expect(server.registration).toBeNull()
+  expect(saved.has('lq.push-release')).toBe(false)
+})
+
+test('a release that arrives late never removes a newer registration by the same learner', async () => {
+  const { server, releases, delayed, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  server.loseReplies = true
+  await phone.enable()
+  const first = server.registration?.credential
+  server.loseReplies = false
+  server.delayRelease = true
+  await phone.returnToApp()
+  server.delayRelease = false
+  await jest.advanceTimersByTimeAsync(60_000)
+  await phone.returnToApp()
+  const second = server.registration?.credential
+  expect(second).toEqual(expect.any(String))
+  expect(second).not.toBe(first)
+  await phone.enable()
+  const third = server.registration?.credential
+  expect(third).not.toBe(second)
+  await phone.returnToApp()
+  expect(releases.map(({ credential }) => credential)).toEqual([first, first, second])
+  expect(delayed).toHaveLength(1)
+  delayed.forEach((deliver) => deliver())
+  expect(server.registration).toEqual({ owner: 'ana', credential: third })
+})
+
+test('a sign-out still ends push delivery while the app stays open when secure storage could not be read', async () => {
+  const { saved, server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  server.refuseReads = true
+  server.failing = ['DELETE /push/expo']
+  await phone.store.endSession(1_000)
+  await settle()
+  expect(server.registration?.owner).toBe('ana')
+  server.refuseReads = false
+  await jest.advanceTimersByTimeAsync(60_000)
+  expect(server.registration).toBeNull()
+  expect(saved.size).toBe(0)
+})
+
+test('a learner who signs in over another one is not registered from the earlier marker', async () => {
+  const { server, launch, install } = sharedPhone()
+  install()
+  const phone = await launch()
+  await phone.auth.signIn('bob', 'password')
+  await phone.returnToApp()
+  await phone.open()
+  await phone.returnToApp()
+  expect(server.registration).toEqual({ owner: 'ana', credential: null })
 })

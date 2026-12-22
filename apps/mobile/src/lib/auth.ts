@@ -67,12 +67,14 @@ async function clearLocalSession() {
   loaded = true
   revision++
   emit('signedOut')
-  void releasePush()
   // Includes drafts, cached Today data, prompts and the locally stored push token.
   await Promise.all([
     persist(() => SecureStore.deleteItemAsync(TOKEN_KEY)),
     persist(() => SecureStore.deleteItemAsync(FACEBOOK_KEY)),
-    clearPushLocal().then(() => kv.clearPrefix('lq:')),
+    clearPushLocal().then(() => {
+      void releasePush()
+      return kv.clearPrefix('lq:')
+    }),
   ])
 }
 
