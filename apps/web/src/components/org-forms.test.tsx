@@ -107,8 +107,8 @@ const role = (over: object = {}) => ({
   id: 'r1', name: 'Cashier', benchmark: 0.85, onboardingDays: 30, topicId: 't', topicStatus: 'draft', failedDocuments: 0, failedConcepts: 0,
   peopleCount: 0, documentCount: 0, conceptsReady: 0, conceptsTotal: 0, preparing: false, ...over,
 })
-const mountRoles = (roles: object[] = []) =>
-  mount('/org/$slug/roles', rolesRoute.options.component!, '/org/x/roles', () => ({ slug: 'x', name: 'Acme', roles }))
+const mountRoles = (roles: object[] = [], questionsPaused = false) =>
+  mount('/org/$slug/roles', rolesRoute.options.component!, '/org/x/roles', () => ({ slug: 'x', name: 'Acme', roles, questionsPaused }))
 
 async function openDialog() {
   const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Create role'))!
@@ -219,4 +219,11 @@ it.each([
   expect(alert.textContent).toContain(text)
   expect(alert.querySelector('a')!.textContent).toBe(link)
   expect(alert.querySelector('a')!.getAttribute('href')).toBe('/org/x/roles/r1')
+})
+
+it('defers retries for failed questions while question generation is paused', async () => {
+  const container = await mountRoles([role({ topicStatus: 'ready', documentCount: 1, conceptsTotal: 2, failedConcepts: 2, pausedConcepts: 0 })], true)
+  const alert = container.querySelector('[role="alert"]')!
+  expect(alert.textContent).toContain('2 concepts have no questions. Question generation is paused. You can retry them once generation resumes.')
+  expect(alert.textContent).not.toContain('Open the role to retry them')
 })

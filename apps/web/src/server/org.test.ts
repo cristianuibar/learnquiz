@@ -309,23 +309,23 @@ it('shows the same preparing state on Roles and Overview while a ready role stil
   const concept = sqlite.prepare('INSERT INTO concepts (id, topic_id, unit_id, "order", name, summary, source_id, gen_status) VALUES (?, ?, ?, 0, ?, ?, ?, ?)')
   concept.run('c-pending', topic, 'warehouse', 'Label', '', 'live-doc', 'pending')
   concept.run('c-ready', topic, 'warehouse', 'Scan', '', 'live-doc', 'ready')
-  const expectBoth = async (state: { preparing: boolean; conceptsReady: number; conceptsTotal: number }) => {
+  const expectBoth = async (state: { preparing: boolean; conceptsReady: number; conceptsTotal: number }, questionsPaused: boolean) => {
     const expected = [expect.objectContaining({ id: 'legacy-role', topicStatus: 'ready', ...state })]
-    expect((await listRoles({ data: { slug: 'alpha' } })).roles).toEqual(expected)
+    expect(await listRoles({ data: { slug: 'alpha' } })).toMatchObject({ questionsPaused, roles: expected })
     expect((await getOrgOverview({ data: { slug: 'alpha' } })).roles).toEqual(expected)
   }
-  await expectBoth({ preparing: true, conceptsReady: 1, conceptsTotal: 2 })
+  await expectBoth({ preparing: true, conceptsReady: 1, conceptsTotal: 2 }, false)
   // While company generation is paused a queued concept is not being prepared, and the overview says so.
   holder.env.COMPANY_GENERATION_ENABLED = undefined
-  await expectBoth({ preparing: false, conceptsReady: 1, conceptsTotal: 2 })
+  await expectBoth({ preparing: false, conceptsReady: 1, conceptsTotal: 2 }, true)
   expect(await getOrgOverview({ data: { slug: 'alpha' } })).toMatchObject({ generationPaused: true })
   holder.env.COMPANY_GENERATION_ENABLED = 'true'
   // Without a question model the queue never drains, so a queued concept is not being prepared either.
   holder.env.LLM_PROFILE = undefined
-  await expectBoth({ preparing: false, conceptsReady: 1, conceptsTotal: 2 })
+  await expectBoth({ preparing: false, conceptsReady: 1, conceptsTotal: 2 }, true)
   holder.env.LLM_PROFILE = 'baseten'
   sqlite.prepare("UPDATE concepts SET gen_status = 'ready' WHERE id = 'c-pending'").run()
-  await expectBoth({ preparing: false, conceptsReady: 2, conceptsTotal: 2 })
+  await expectBoth({ preparing: false, conceptsReady: 2, conceptsTotal: 2 }, false)
 })
 
 it('reports a built role whose question generation failed as failed or partly ready, not Ready', async () => {
