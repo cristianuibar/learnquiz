@@ -20,6 +20,7 @@ type State = {
   // The stored session is shown without the server (no signal or a 5xx); user is
   // null when no session was confirmed on this phone yet. Retried on foreground.
   offline?: boolean
+  failure?: 'offline' | 'error'
 }
 type Session = State & { refresh(): Promise<void>; setDisclosed(): void }
 // Internal: the bearer each state was built for. A ready state is only ever
@@ -133,7 +134,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         offline.current = true
         setState({ status: 'ready', user: last?.user ?? null, needsDisclosure: last?.needsDisclosure ?? false,
           branding: last?.branding ?? null, companyMember: last?.companyMember ?? (last?.branding ? true : undefined),
-          offline: true, bearer: token })
+          offline: true, failure: error instanceof ApiError && error.status === null ? 'offline' : 'error', bearer: token })
         return
       }
       if (stale()) return
