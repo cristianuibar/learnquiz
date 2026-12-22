@@ -664,4 +664,13 @@ describe('topic path statuses', () => {
     // u1 has an item; u2 is locked despite its item; u3 only has a short item; u4 has none.
     expect(path.units.map((u) => u.canPractice)).toEqual([true, false, false, false])
   })
+
+  it('offers neither placement nor practice on a question the learner reported', async () => {
+    seedPlaced(['c1'])
+    raw.exec("INSERT INTO item_flags (id, item_id, user_id, reason, created_at) VALUES ('f1', 'i-c1', 'employee', 'other', 1)")
+    const path = await open()
+    expect(path.placeable).toBe(false)
+    expect(path.units.map((u) => u.canPractice)).toEqual([false, false, false, false])
+    await expect(startSession({ data: { topicId: 'picker-topic', unitId: 'u1' } })).rejects.toMatchObject({ status: 503 })
+  })
 })

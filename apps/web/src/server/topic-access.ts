@@ -1,7 +1,8 @@
 import { and, desc, eq, inArray, isNull, ne, notInArray, or, type SQL } from 'drizzle-orm'
 import type { Db } from '@/db'
 import { member, organization } from '@/db/auth-schema'
-import { itemFlags, items, jobRoles, learnerTopic, memberRoleAssignments, orgSettings, topics } from '@/db/schema'
+import { concepts, itemFlags, items, jobRoles, learnerTopic, memberRoleAssignments, orgSettings, topics } from '@/db/schema'
+import { liveConcept } from '@/server/live-concept'
 
 // The active job roles the learner is assigned to as a current company member.
 const assignedRoleIds = (db: Db, learnerId: string) =>
@@ -46,10 +47,11 @@ export async function seedLearnerTopic(db: Db, learnerId: string, topicId: strin
 }
 
 // A role topic can be played once it is ready and holds a stored question graded without a model (short answers are not).
-export async function rolePlayable(db: Db, topic: { id: string; status: string }) {
+export async function rolePlayable(db: Db, learnerId: string, topic: { id: string; status: string }) {
   if (topic.status !== 'ready') return false
   const row = await db.select({ id: items.id }).from(items)
-    .where(and(eq(items.topicId, topic.id), eq(items.status, 'active'), ne(items.format, 'short'))).limit(1).get()
+    .innerJoin(concepts, and(eq(concepts.id, items.conceptId), liveConcept()))
+    .where(and(eq(items.topicId, topic.id), eq(items.status, 'active'), ne(items.format, 'short'), notFlaggedBy(db, learnerId))).limit(1).get()
   return Boolean(row)
 }
 

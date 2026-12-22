@@ -30,7 +30,7 @@ vi.mock('@/server/session', () => ({
 vi.mock('cloudflare:workers', () => ({ env: holder.env }))
 
 import { todayView } from '@learnquiz/api/today'
-import { SESSION_SIZE } from './play'
+import { SESSION_SIZE, startPlacement } from './play'
 import { getToday } from './today'
 
 type Method = 'run' | 'all' | 'values' | 'get'
@@ -275,6 +275,61 @@ describe('getToday', () => {
     const today = await getToday()
     expect(today).toMatchObject({ topic: null, plan: null, role: { preparing: false, failed: true } })
     expect(todayView(today, new Date(NOW)).hero).toMatchObject({ kind: 'building', title: "Your training isn't ready", play: { disabled: true } })
+  })
+
+  it.each([
+    ['the role build failed', 'failed', []],
+    ['every concept failed its questions', 'ready', ['failed']],
+  ])('does not send a learner to a retry that paused generation refuses when %s', async (_name, topicStatus, gens) => {
+    role({ topicStatus })
+    unit('un1', 0)
+    gens.forEach((gen, i) => concept(`c${i}`, 'un1', gen))
+    holder.env.COMPANY_GENERATION_ENABLED = undefined
+    expect(todayView(await getToday(), new Date(NOW)).hero).toMatchObject({
+      kind: 'building', title: "Your training isn't ready",
+      status: 'Some of your training could not be built, so there are no questions to play yet.',
+      note: 'Your company can retry it once generation resumes. Check back later.', play: { disabled: true },
+    })
+  })
+
+  it('keeps Play on a placement for a practised learner with nothing due while a concept waits on paused generation', async () => {
+    role()
+    unit('un1', 0)
+    concept('c1', 'un1')
+    concept('c2', 'un1', 'pending')
+    item('i1', 'c1')
+    session('s1', 'session', DAY_START - DAY, 0)
+    attempt('i1', 'c1', DAY_START - DAY, 's1')
+    holder.env.COMPANY_GENERATION_ENABLED = undefined
+    const today = await getToday()
+    expect(today).toMatchObject({ topic: { placed: false, due: 0 }, role: { paused: true }, plan: { state: 'normal', start: 'placement', playable: true } })
+    expect(todayView(today, new Date(NOW)).hero).toMatchObject({ kind: 'normal', meta: 'Finds your starting level', play: { disabled: false } })
+    expect(await startPlacement({ data: { topicId: 't1' } })).toMatchObject({ sessionId: expect.any(String) })
+  })
+
+  it.each([
+    ['carries their own open report', () => run('INSERT INTO item_flags (id, item_id, user_id, reason, created_at) VALUES (?, ?, ?, ?, ?)', 'f1', 'i1', 'u1', 'other', 1)],
+    ['belongs to a concept of a retired document', () => {
+      run('INSERT INTO sources (id, topic_id, kind, title, body_text, retired_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', 'src1', 't1', 'text', 'Old', 'Old', 1, 1)
+      run('UPDATE concepts SET source_id = ? WHERE id = ?', 'src1', 'c1')
+    }],
+  ])('offers no placement to a practised learner on paused generation when the only stored question %s', async (_name, exclude) => {
+    role()
+    unit('un1', 0)
+    concept('c1', 'un1')
+    concept('c2', 'un1', 'pending')
+    item('i1', 'c1')
+    session('s1', 'session', DAY_START - DAY, 0)
+    attempt('i1', 'c1', DAY_START - DAY, 's1')
+    exclude()
+    holder.env.COMPANY_GENERATION_ENABLED = undefined
+    await expect(startPlacement({ data: { topicId: 't1' } })).rejects.toMatchObject({ status: 409 })
+    const today = await getToday()
+    expect(today).toMatchObject({ topic: { placed: false, placeable: false, due: 0 }, plan: { start: 'session', playable: false } })
+    expect(todayView(today, new Date(NOW)).hero).toMatchObject({
+      kind: 'building', title: "Your training isn't ready",
+      note: 'Your questions are made once generation resumes. Check back later.', play: { disabled: true },
+    })
   })
 
   it('prefers the role topic over a personal one and reports the role facts', async () => {
