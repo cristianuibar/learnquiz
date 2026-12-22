@@ -102,7 +102,7 @@ export const items = sqliteTable('items', {
   retiredAt: integer('retired_at'),
   retiredBy: text('retired_by'),
   createdAt: integer('created_at').notNull(),
-})
+}, (t) => [index('items_topic_status_idx').on(t.topicId, t.status)])
 
 // Learner reports on a question; resolved_at is set when an admin handles the report.
 export const itemFlags = sqliteTable('item_flags', {
