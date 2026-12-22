@@ -82,7 +82,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
     if (topic.status === 'generating') throw httpError('The curriculum is generating. Try again when it finishes.', 409)
     const source = await db.select().from(sources).where(liveSource(data.sourceId, topic.id)).get()
     if (!source) throw httpError('Document not found', 404)
-    assertDocumentChangeable(topic, source)
+    const unused = await assertDocumentChangeable(db, topic, source, 'retire')
     // Conditional at write time: a build may claim the topic after the check above.
     const notGenerating = exists(db.select({ one: sql`1` }).from(topics).where(and(eq(topics.id, topic.id), ne(topics.status, 'generating'))))
     // Keep a readable source available for Replace, even if two retirements race.
@@ -96,7 +96,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
       const { covered: cited, read } = await citedConcepts(topic.id, source.id)
       const moved = cited.filter((c) => c.other)
       // A covered concept loses its questions and waits for new ones; without the models that generate them none would come.
-      if (moved.length && !canGenerateQuestions()) throw httpError(RETIRE_PAUSED, 503)
+      if (moved.length && !unused && !canGenerateQuestions()) throw httpError(RETIRE_PAUSED, 503)
       const alternateIds = [...new Set(moved.map((c) => c.other!.id))]
       const alternatesLive = eq(db.$count(sources, and(
         otherDocuments(topic.id, source.id),
@@ -109,7 +109,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
       const retiredAt = Date.now()
       const retiredHere = exists(db.select({ one: sql`1` }).from(sources).where(and(eq(sources.id, source.id), eq(sources.retiredAt, retiredAt))))
       const [retired] = await db.batch([
-        db.update(sources).set({ retiredAt }).where(and(liveSource(source.id, topic.id), notGenerating, otherDocument, noNewDocument, alternatesLive)).returning({ id: sources.id }),
+        db.update(sources).set({ retiredAt }).where(and(liveSource(source.id, topic.id), notGenerating, otherDocument, unused, noNewDocument, alternatesLive)).returning({ id: sources.id }),
         db.update(items).set({ status: 'retired' }).where(and(eq(items.sourceId, source.id), inArray(items.status, LIVE), retiredHere)),
         ...moved.map((c) => db.update(concepts).set({ ...requeue, sourceId: c.other!.id, sourceQuote: c.quote })
           .where(and(eq(concepts.id, c.concept.id), eq(concepts.sourceId, source.id), retiredHere))),
@@ -120,6 +120,7 @@ export const retireRoleDocument = createServerFn({ method: 'POST' })
         if (moved.length && drainsOnRequest()) runInBackground(drainConceptQueue())
         return { ok: true }
       }
+      await assertDocumentChangeable(db, topic, source, 'retire')
       const stillLive = await db.select({ id: sources.id, otherDocument }).from(sources).where(and(liveSource(source.id, topic.id), notGenerating)).get()
       if (!stillLive) throw await refusal(topic.id)
       if (!stillLive.otherDocument) throw httpError('Keep at least one readable document. Use Replace to change the last document.', 409)

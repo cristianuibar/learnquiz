@@ -260,6 +260,31 @@ it('replaces a document with version 2, retires its items and requeues the conce
   expect(state.background).toHaveLength(0)
 })
 
+it('allows replacing and retiring an unused duplicate while company generation is paused', async () => {
+  seedShared()
+  state.companyGeneration = undefined
+  const replacement = await uploadRoleDocument({ data: form({ replacesId: 'src-2', text: 'Wear a vest on the dock.' }) })
+  expect(replacement.version).toBe(4)
+  await retireRoleDocument({ data: { ...ids, sourceId: replacement.sourceId } })
+  expect(sqlite.prepare("SELECT id FROM sources WHERE status = 'ready' AND retired_at IS NULL").all()).toEqual([{ id: 'src-1' }])
+  expect(itemStatus()['item-1']).toBe('active')
+})
+
+it.each([
+  ['replace', 'insert into "sources"', "UPDATE concepts SET source_id = 'src-2' WHERE id = 'con-1'"],
+  ['retire', 'update "sources"', "UPDATE items SET source_id = 'src-2', source_version = 3, status = 'reported' WHERE id = 'item-other'"],
+])('refuses to %s a document that gains a dependency at write time during the pause', async (action, prefix, change) => {
+  seedShared()
+  state.companyGeneration = undefined
+  beforeSql = { prefix, fn: () => sqlite.exec(change) }
+  const result = action === 'replace'
+    ? uploadRoleDocument({ data: form({ replacesId: 'src-2', text: 'New text.' }) })
+    : retireRoleDocument({ data: { ...ids, sourceId: 'src-2' } })
+  await expect(result).rejects.toMatchObject({ status: 503, message: 'Documents behind built training cannot be replaced or retired while company training generation is paused.' })
+  expect(beforeSql).toBeNull()
+  expect(sqlite.prepare("SELECT retired_at FROM sources WHERE id = 'src-2'").get()).toEqual({ retired_at: null })
+})
+
 it('keeps the documents of built training and their questions while company generation is paused', async () => {
   seedV1()
   sqlite.prepare("INSERT INTO sources (id, topic_id, kind, title, body_text, status, created_at) VALUES ('src-other', 'topic-role-a', 'text', 'Other rules', 'Stop at the red line.', 'ready', 2)").run()

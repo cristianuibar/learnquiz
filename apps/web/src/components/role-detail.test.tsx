@@ -302,9 +302,12 @@ it('explains paused generation and offers no build or retry, while built concept
   expect(draft.container.textContent).toContain('Training generation is paused.')
   expect(draft.container.textContent).toContain('Existing training, people and progress keep working.')
   expect(draft.button('Build curriculum')).toBeUndefined()
-  const built = await mount(makeDetail({ generationPaused: true, status: 'ready', documents: [pdf], units: unit([concept('c1', 'Cash float', 'ready'), concept('c9', 'Safe drop', 'failed')]) }))
+  const unused = { ...pasted, unused: true }
+  const built = await mount(makeDetail({ generationPaused: true, status: 'ready', documents: [pdf, unused], units: unit([concept('c1', 'Cash float', 'ready'), concept('c9', 'Safe drop', 'failed')]) }))
   expect(built.button('Retry questions for Safe drop')).toBeUndefined()
   expect(built.button('Replace Till handbook')).toBeUndefined()
+  expect(built.button('Replace Closing notes')).toBeDefined()
+  expect(built.button('More actions for Closing notes')).toBeDefined()
   expect(built.container.textContent).toContain('Documents behind built training cannot be replaced or retired while generation is paused.')
   expect(built.container.textContent).toContain("Couldn't generate questions.")
   expect(built.container.querySelectorAll('[role="switch"]')).toHaveLength(2)

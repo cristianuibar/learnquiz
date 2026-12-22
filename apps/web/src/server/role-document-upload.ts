@@ -1,7 +1,7 @@
 import { and, eq, exists, inArray, isNull, ne, notExists, type SQL, sql } from 'drizzle-orm'
 import { extractText, getDocumentProxy } from 'unpdf'
 import { z } from 'zod'
-import { getDb } from '@/db'
+import { getDb, type Db } from '@/db'
 import { concepts, items, jobRoles, sources, topics } from '@/db/schema'
 import { findSourceQuote } from '@/lib/curriculum/validate'
 import { MAX_ROLE_DOCUMENT_BYTES, MAX_ROLE_DOCUMENT_CHARS } from '@/lib/limits'
@@ -36,20 +36,33 @@ export const parseDocumentForm = (input: FormData) => {
   return { ...parsed.data, text, file }
 }
 
-// Replacing or retiring a readable document of built training retires its questions; while company generation is
-// paused nothing would generate new ones, so the document stays as it is.
-export function assertDocumentChangeable(topic: { status: string }, source: { status: string }) {
-  if (topic.status === 'ready' && source.status !== 'failed' && companyGenerationPaused()) {
-    throw httpError('Documents behind built training cannot be replaced or retired while company training generation is paused.', 503)
-  }
-}
-
 // Rejected items keep their review outcome; only items learners can still see are retired.
 export const LIVE = ['active', 'reported'] as const
+
+export function documentUnused(db: Db, topicId: string, sourceId: string | typeof sources.id, version?: number) {
+  return and(
+    notExists(db.select({ one: sql`1` }).from(concepts).where(and(eq(concepts.sourceId, sourceId), eq(concepts.topicId, topicId)))),
+    notExists(db.select({ one: sql`1` }).from(items).where(and(
+      eq(items.sourceId, sourceId), version === undefined ? undefined : eq(items.sourceVersion, version), inArray(items.status, LIVE),
+    ))),
+  )!
+}
 
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] // %PDF-
 
 export const REPLACE_PAUSED = 'Replacing documents is paused for now because new questions cannot be generated. Existing training still works.'
+
+export async function assertDocumentChangeable(db: Db, topic: { id: string; status: string }, source: { id: string; status: string; version: number }, action: 'replace' | 'retire') {
+  if (source.status === 'failed') return
+  const paused = topic.status === 'ready' && companyGenerationPaused()
+  if (!paused && (action === 'retire' || canGenerateQuestions())) return
+  const unused = documentUnused(db, topic.id, source.id, paused ? undefined : source.version)
+  const allowed = (!paused || source.status === 'ready') && await db.select({ one: sql`1` }).from(topics).where(and(eq(topics.id, topic.id), unused)).get()
+  if (!allowed) {
+    throw httpError(paused ? 'Documents behind built training cannot be replaced or retired while company training generation is paused.' : REPLACE_PAUSED, 503)
+  }
+  return unused
+}
 
 export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>) {
   const { user, org } = await requireOrgAdmin(data.slug)
@@ -61,21 +74,11 @@ export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>
   let old: typeof sources.$inferSelect | undefined
   // Set only while questions cannot be generated; checked again when the replacement is written.
   let unused: SQL | undefined
-  const stillUnused = async () => !unused || Boolean(await db.select({ one: sql`1` }).from(topics).where(and(eq(topics.id, row.topic.id), unused)).get())
   if (data.replacesId) {
     if (row.topic.status === 'generating') throw httpError('The curriculum is generating. Try again when it finishes.', 409)
     old = await db.select().from(sources).where(liveSource(data.replacesId, row.topic.id)).get()
     if (!old) throw httpError('Document not found', 404)
-    assertDocumentChangeable(row.topic, old)
-    // Replacing a readable document retires its live questions and requeues the concepts citing it; without the models
-    // that generate questions none would replace them. A document nothing cites or asks about yet can still be replaced.
-    if (old.status !== 'failed' && !canGenerateQuestions()) {
-      unused = and(
-        notExists(db.select({ one: sql`1` }).from(concepts).where(and(eq(concepts.sourceId, old.id), eq(concepts.topicId, row.topic.id)))),
-        notExists(db.select({ one: sql`1` }).from(items).where(and(eq(items.sourceId, old.id), eq(items.sourceVersion, old.version), inArray(items.status, LIVE)))),
-      )
-      if (!await stillUnused()) throw httpError(REPLACE_PAUSED, 503)
-    }
+    unused = await assertDocumentChangeable(db, row.topic, old, 'replace')
   } else if (!['draft', 'failed'].includes(row.topic.status)) {
     throw httpError('The curriculum is already generating or ready.', 409)
   }
@@ -167,7 +170,8 @@ export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>
       ])
       if (!created.length) {
         // A question or concept may have been saved against the old document after the check above.
-        throw await stillUnused() ? await refusal(topicId) : httpError(REPLACE_PAUSED, 503)
+        await assertDocumentChangeable(db, row.topic, old, 'replace')
+        throw await refusal(topicId)
       }
     }
   } catch (error) {
