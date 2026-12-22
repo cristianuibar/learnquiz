@@ -168,11 +168,7 @@ export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>
         // Concepts published after the read above still cite the old version.
         db.update(concepts).set(requeue).where(and(eq(concepts.sourceId, old.id), inserted)),
       ])
-      if (!created.length) {
-        // A question or concept may have been saved against the old document after the check above.
-        await assertDocumentChangeable(db, row.topic, old, 'replace')
-        throw await refusal(topicId)
-      }
+      if (!created.length) throw await refusal(topicId, old.id)
     }
   } catch (error) {
     if (r2Key) await bucket.delete(r2Key).catch(() => {})
@@ -183,10 +179,13 @@ export async function addRoleDocument(data: ReturnType<typeof parseDocumentForm>
 }
 
 
-// Why a conditional write changed nothing: a build claimed the topic, or the document is gone.
-export const refusal = async (topicId: string) => {
-  const topic = await getDb().select({ status: topics.status }).from(topics).where(eq(topics.id, topicId)).get()
-  return topic?.status === 'generating' ? httpError('The curriculum is generating. Try again when it finishes.', 409) : httpError('Document not found', 404)
+// Check the replacement target itself because the question that blocked the insert may already be retired.
+export const refusal = async (topicId: string, replacesId?: string) => {
+  const db = getDb()
+  const stillLive = replacesId ? exists(db.select({ one: sql`1` }).from(sources).where(liveSource(replacesId, topicId))) : sql`0`
+  const topic = await db.select({ status: topics.status, stillLive }).from(topics).where(eq(topics.id, topicId)).get()
+  if (topic?.status === 'generating') return httpError('The curriculum is generating. Try again when it finishes.', 409)
+  return topic?.stillLive ? httpError(REPLACE_PAUSED, 503) : httpError('Document not found', 404)
 }
 
 export const liveSource = (sourceId: string, topicId: string) =>
