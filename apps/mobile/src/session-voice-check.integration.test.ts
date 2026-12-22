@@ -7,6 +7,7 @@ import SessionScreen from './app/play/[sessionId]/index'
 import QuickSessionScreen from './app/play/quick/[itemId]'
 import { QuestionDock } from './components/session/QuestionDock'
 import { api, postForm } from './lib/api'
+import { voiceAnswers } from './lib/session/voice'
 import { ThemeProvider } from './theme/ThemeProvider'
 
 jest.mock('expo-router', () => {
@@ -105,6 +106,7 @@ async function submit(text: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.replaceProperty(voiceAnswers, 'enabled', true)
   stream().start.mockReset().mockResolvedValue()
   stream().stop.mockReset()
   jest.mocked(requestRecordingPermissionsAsync).mockReset().mockResolvedValue({ granted: true, canAskAgain: true } as never)

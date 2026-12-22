@@ -9,6 +9,8 @@ import { chunkLevel, chunkSeconds, isCanonicalVoiceWav, wavFromChunks, type PcmC
 export const MAX_ANSWER_LENGTH = 1000
 export const LEVEL_INTERVAL_MS = 100 // at most 10 level updates a second
 
+export const voiceAnswers = { enabled: false }
+
 export const voiceCopy = {
   idle: 'Tap to record',
   recording: 'Tap to stop',
@@ -16,6 +18,7 @@ export const voiceCopy = {
   announceRecording: 'Recording',
   denied: 'Microphone access was denied. Allow it in settings or type your answer.',
   failed: 'Recording failed. Please try again or type your answer.',
+  unavailable: 'Voice answers are unavailable. Type your answer.',
 } as const
 
 export type VoiceStep = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'review'
@@ -47,7 +50,7 @@ export type VoiceAnswer = {
 // Voice is offered only when the server says so. It is false for role topics
 // (no model calls while an employee plays one), and missing means off.
 export function voiceSessionId(view: Pick<SessionView, 'id' | 'voiceEnabled'> | null | undefined): string | null {
-  return view?.voiceEnabled === true ? view.id : null
+  return voiceAnswers.enabled && view?.voiceEnabled === true ? view.id : null
 }
 
 // A server refusal of voice (404) is the same gate as voiceEnabled false: the

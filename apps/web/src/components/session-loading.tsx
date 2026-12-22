@@ -25,6 +25,18 @@ function describeFailure(err: unknown): Failure {
   return { message: startFailed, retry: true }
 }
 
+export function QuestionSkeleton() {
+  return (
+    <div className="flex flex-col gap-3 pt-4" aria-hidden>
+      <div className="h-6 w-[92%] rounded-md bg-surface-sunken" />
+      <div className="h-6 w-[64%] rounded-md bg-surface-sunken" />
+      <div className="mt-3 flex flex-col gap-3">
+        {[0, 1, 2, 3].map((i) => <div key={i} className="h-14 rounded-md bg-surface-sunken" />)}
+      </div>
+    </div>
+  )
+}
+
 export function SessionLoading({ topicId, start, unitId }: { topicId: string; start: 'session' | 'placement'; unitId?: string }) {
   const navigate = useNavigate()
   const router = useRouter()
@@ -126,15 +138,7 @@ export function SessionLoading({ topicId, start, unitId }: { topicId: string; st
           <X className="size-5" aria-hidden />
         </Link>
       </div>
-      {!failure && (
-        <div className="flex flex-col gap-3 pt-4" aria-hidden>
-          <div className="h-6 w-[92%] rounded-md bg-surface-sunken" />
-          <div className="h-6 w-[64%] rounded-md bg-surface-sunken" />
-          <div className="mt-3 flex flex-col gap-3">
-            {[0, 1, 2, 3].map((i) => <div key={i} className="h-14 rounded-md bg-surface-sunken" />)}
-          </div>
-        </div>
-      )}
+      {!failure && <QuestionSkeleton />}
       <div className="mt-auto flex flex-col gap-3 pb-6 pt-6">
         <h1 ref={heading} tabIndex={-1} className="text-title-2 text-ink text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">{loadingTitle}</h1>
         {failure ? (

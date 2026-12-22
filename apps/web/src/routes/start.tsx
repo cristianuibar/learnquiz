@@ -2,11 +2,11 @@ import { useRef, useState } from 'react'
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { errorMessage } from '@/components/inline-error'
+import { QuestionSkeleton } from '@/components/session-loading'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { Working } from '@/components/working'
 import { authClient } from '@/lib/auth-client'
 import { MAX_SOURCE_TEXT_CHARS } from '@/lib/limits'
 import { createTopic, NEW_TOPICS_UNAVAILABLE } from '@/server/curriculum'
@@ -21,6 +21,8 @@ export const Route = createFileRoute('/start')({
   component: Start,
 })
 
+const phaseLabel = { idle: '', curriculum: 'Building your curriculum', questions: 'Writing your first questions' }
+
 function Start() {
   const { user } = Route.useRouteContext()
   const search = Route.useSearch()
@@ -32,7 +34,7 @@ function Start() {
   const [topic, setTopic] = useState(search.topic ?? '')
   const [goal, setGoal] = useState('')
   const [sourceText, setSourceText] = useState('')
-  const [status, setStatus] = useState<'idle' | 'curriculum' | 'questions'>('idle')
+  const [status, setStatus] = useState<keyof typeof phaseLabel>('idle')
   const [error, setError] = useState('')
 
   async function submit(e: React.FormEvent) {
@@ -69,10 +71,12 @@ function Start() {
 
   return (
     <main className="mx-auto w-full max-w-xl px-4 pt-8 pb-16">
-      <div className="mb-8 flex items-baseline justify-between gap-4">
-        <h1 className="text-title-1 text-ink">What do you want to learn?</h1>
-        <span className="shrink-0 text-sm font-medium text-muted-foreground">1 of 2</span>
-      </div>
+      {status === 'idle' && (
+        <div className="mb-8 flex items-baseline justify-between gap-4">
+          <h1 className="text-title-1 text-ink">What do you want to learn?</h1>
+          <span className="shrink-0 text-sm font-medium text-muted-foreground">1 of 2</span>
+        </div>
+      )}
       {status === 'idle' ? (
         <form className="flex flex-col gap-6" onSubmit={submit}>
           <div className="flex flex-col gap-2">
@@ -119,11 +123,11 @@ function Start() {
           </Button>
         </form>
       ) : (
-        <div className="flex flex-col gap-3">
-          <Working label="Building your curriculum" seconds={60} done={status === 'questions'} />
-          {status === 'questions' && <Working label="Writing your first questions" seconds={45} />}
-        </div>
+        <QuestionSkeleton />
       )}
+      <p role="status" className="mt-6 text-center text-title-2 text-ink empty:sr-only">
+        {phaseLabel[status]}
+      </p>
     </main>
   )
 }

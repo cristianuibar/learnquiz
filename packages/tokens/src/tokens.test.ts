@@ -46,11 +46,12 @@ describe('brandProblem', () => {
   })
 })
 
-describe('deriveBrand', () => {
-  const brand = deriveBrand('#5B2A6E')
+describe.each(['#0E5A73', '#5B2A6E', '#807010', '#604080', '#555AFF'])('deriveBrand %s', (color) => {
+  const brand = deriveBrand(color)
 
-  it.each([['light', 0], ['dark', 1]] as const)('keeps plum readable in %s', (theme, index) => {
+  it.each([['light', 0], ['dark', 1]] as const)('stays readable in %s', (theme, index) => {
     const palette = brand[theme]
+    expect(contrast(palette.brand, palette.brandTint)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(palette.brand, colors['surface-page'][index])).toBeGreaterThanOrEqual(4.5)
     expect(contrast(palette.brand, palette.onBrand)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(palette.brand, palette.onBrand)).toBe(

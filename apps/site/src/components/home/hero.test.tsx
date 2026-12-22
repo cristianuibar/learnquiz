@@ -76,8 +76,8 @@ it.each(unsafeUrls)('renders no transcript link for %s', async (transcriptUrl) =
   expect(container.querySelector('dialog a')).toBeNull()
 })
 
-it('shows only the sign-up link when no demo video is configured', async () => {
-  await renderHero({ apkUrl: '', videoUrl: '' })
+it('shows the sign-up link and no demo video on the homepage', async () => {
+  await renderHero({ apkUrl: '' })
   const links = container.querySelectorAll('#lqs-hero-cta a')
   expect(links).toHaveLength(1)
   expect(links[0].textContent).toBe('Create a company account')
