@@ -7,7 +7,6 @@ export type Today = {
           day: number; days: number; building: { ready: number; total: number } | null
           // Some of the training could not be built and nothing is still building; absent in payloads from before it existed.
           failed?: boolean
-          // Questions, or the retry of failed training, wait on paused generation, so nothing is building; absent in payloads from before it existed.
           paused?: boolean } | null
   plan: { state: TodayState; start: 'session' | 'placement'; nextUnit: string | null; reviewsLeft: number
           reviewsCleared: number; sessionDone: boolean; sessionSize: number; playable: boolean

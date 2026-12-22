@@ -35,7 +35,7 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
     const days = assigned.onboardingDays
     const day = onboardingDay(assigned.assignedAt, now, days)
     role = { name: assigned.roleName, company: assigned.company, topicTitle: assigned.topic.title, preparing: !ready && !failed, mastery: null, benchmark: assigned.benchmark, day, days, building: null, failed }
-    if (ready) placeable = await rolePlayable(db, assigned.topic)
+    if (ready) placeable = await rolePlayable(db, learnerId, assigned.topic)
     if (ready) topic = { id: assigned.topic.id, title: assigned.topic.title }
   } else {
     topic = await db.select({ id: topics.id, title: topics.title }).from(topics)

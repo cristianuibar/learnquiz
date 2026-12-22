@@ -307,6 +307,31 @@ describe('getToday', () => {
     expect(await startPlacement({ data: { topicId: 't1' } })).toMatchObject({ sessionId: expect.any(String) })
   })
 
+  it.each([
+    ['carries their own open report', () => run('INSERT INTO item_flags (id, item_id, user_id, reason, created_at) VALUES (?, ?, ?, ?, ?)', 'f1', 'i1', 'u1', 'other', 1)],
+    ['belongs to a concept of a retired document', () => {
+      run('INSERT INTO sources (id, topic_id, kind, title, body_text, retired_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', 'src1', 't1', 'text', 'Old', 'Old', 1, 1)
+      run('UPDATE concepts SET source_id = ? WHERE id = ?', 'src1', 'c1')
+    }],
+  ])('offers no placement to a practised learner on paused generation when the only stored question %s', async (_name, exclude) => {
+    role()
+    unit('un1', 0)
+    concept('c1', 'un1')
+    concept('c2', 'un1', 'pending')
+    item('i1', 'c1')
+    session('s1', 'session', DAY_START - DAY, 0)
+    attempt('i1', 'c1', DAY_START - DAY, 's1')
+    exclude()
+    holder.env.COMPANY_GENERATION_ENABLED = undefined
+    await expect(startPlacement({ data: { topicId: 't1' } })).rejects.toMatchObject({ status: 409 })
+    const today = await getToday()
+    expect(today).toMatchObject({ topic: { placed: false, placeable: false, due: 0 }, plan: { start: 'session', playable: false } })
+    expect(todayView(today, new Date(NOW)).hero).toMatchObject({
+      kind: 'building', title: "Your training isn't ready",
+      note: 'Your questions are made once generation resumes. Check back later.', play: { disabled: true },
+    })
+  })
+
   it('prefers the role topic over a personal one and reports the role facts', async () => {
     role({ assignedAt: NOW - 2 * DAY })
     basics()
