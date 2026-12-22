@@ -123,7 +123,7 @@ export const getTopicPath = createServerFn({ method: 'GET' })
     if (jobRoleId !== null && topic.status === 'ready') await seedLearnerTopic(db, learnerId, topic.id)
     // Nothing to start until the topic is ready. A role topic without a playable stored question skips the placement.
     const preparing = topic.status !== 'ready'
-    const placeable = jobRoleId !== null ? await rolePlayable(db, topic) : true
+    const placeable = jobRoleId !== null ? await rolePlayable(db, learnerId, topic) : true
     const company = jobRoleId !== null ? await roleCompany(db, jobRoleId) : null
 
     const [unitRows, conceptRows, edges, counts, known, [lt], [placement], role, stored, frontier, itemModels] = await Promise.all([
@@ -172,7 +172,7 @@ export const getTopicPath = createServerFn({ method: 'GET' })
       db
         .select({ conceptId: items.conceptId, n: count() })
         .from(items)
-        .where(and(eq(items.topicId, topic.id), eq(items.status, 'active'), ne(items.format, 'short')))
+        .where(and(eq(items.topicId, topic.id), eq(items.status, 'active'), ne(items.format, 'short'), notFlaggedBy(db, learnerId)))
         .groupBy(items.conceptId),
       loadFrontier(db, learnerId, topic.id),
       db

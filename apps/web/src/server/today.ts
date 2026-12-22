@@ -35,7 +35,7 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
     const days = assigned.onboardingDays
     const day = onboardingDay(assigned.assignedAt, now, days)
     role = { name: assigned.roleName, company: assigned.company, topicTitle: assigned.topic.title, preparing: !ready && !failed, mastery: null, benchmark: assigned.benchmark, day, days, building: null, failed }
-    if (ready) placeable = await rolePlayable(db, assigned.topic)
+    if (ready) placeable = await rolePlayable(db, learnerId, assigned.topic)
     if (ready) topic = { id: assigned.topic.id, title: assigned.topic.title }
   } else {
     topic = await db.select({ id: topics.id, title: topics.title }).from(topics)
@@ -55,13 +55,11 @@ export const getToday = createServerFn({ method: 'GET' }).handler(async (): Prom
     ])
     if (hasAttempt && cs.length) role.mastery = cs.reduce((a, c) => a + (known.get(c.id) ?? 0), 0) / cs.length
     const counted = cs.filter((c) => c.gen !== 'failed')
+    const queued = counted.some((c) => c.gen === 'pending' || c.gen === 'generating')
+    if (!queued && counted.length < cs.length) role.failed = true
     // Queued concepts wait while the question queue is paused, so they are not building.
-    if (counted.some((c) => c.gen === 'pending' || c.gen === 'generating')) {
-      if (conceptQueuePaused()) role.paused = !role.failed
-      else role.building = { ready: counted.filter((c) => c.gen === 'ready').length, total: counted.length }
-    } else if (counted.length < cs.length) {
-      role.failed = true
-    }
+    if ((queued || role.failed) && conceptQueuePaused()) role.paused = true
+    else if (queued) role.building = { ready: counted.filter((c) => c.gen === 'ready').length, total: counted.length }
   }
   if (!topic) {
     await roleStats()
