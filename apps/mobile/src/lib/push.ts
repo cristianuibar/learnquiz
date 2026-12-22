@@ -52,6 +52,7 @@ const MAX_FOREGROUND_RETRIES = 3
 const RETRY_WINDOW_MS = 60 * 60_000
 const RETRY_BACKOFF_MS = 15_000
 const MAX_RELEASE_BACKOFF_MS = 60_000
+const MAX_RELEASES = 8
 let generation = 0
 let cachedToken: string | null | undefined
 // Keep only in memory after a 401; local storage still clears immediately.
@@ -116,12 +117,15 @@ async function savedLearner(deps: PushDeps): Promise<string | null> {
     return typeof saved?.user?.id === 'string' ? saved.user.id : null
   } catch { return null }
 }
+async function writeReleases(deps: PushDeps, releases: Release[]): Promise<void> {
+  await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify(releases.slice(-MAX_RELEASES)))
+}
 function updateReleases(deps: PushDeps, change: (saved: Release[]) => Release[]): Promise<void> {
   return persist(async () => {
     const saved = await readReleases(deps)
     const next = change(saved)
     if (JSON.stringify(next) === JSON.stringify(saved)) return
-    if (next.length) await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify(next))
+    if (next.length) await writeReleases(deps, next)
     else await secure(deps).deleteItemAsync(PUSH_RELEASE_KEY)
   })
 }
@@ -158,7 +162,7 @@ async function keepLegacy(deps: PushDeps, owner: string | null): Promise<void> {
   if (!endpoint) return
   const saved = await readReleases(deps)
   if (saved.some((release) => release.endpoint === endpoint)) return
-  await secure(deps).setItemAsync(PUSH_RELEASE_KEY, JSON.stringify([...saved, { endpoint, session: null, owner }]))
+  await writeReleases(deps, [...saved, { endpoint, session: null, owner }])
 }
 async function forget(deps: PushDeps, hadToken: boolean, keepForUnregister = false, userId: string | null = pushUserId, deleted = false): Promise<void> {
   await persist(async () => {
@@ -211,23 +215,14 @@ async function postToken(deps: PushDeps, token: string): Promise<void> {
     const owner = pushUserId ?? await savedLearner(deps)
     const unsettled = (await readReleases(deps)).filter(isRegistration)
       .filter((release) => heldBy(release, bearer) && release.endpoint === token && !release.acknowledged)
-    for (const release of unsettled) {
-      try { await releaseCredential(deps, release) }
-      catch (error) {
-        if ((error as { status?: unknown }).status !== 404) throw error
-        await settleCredential(deps, release.credential)
-      }
-    }
+    for (const release of unsettled) await releaseCredential(deps, release)
     if (!current(deps, gen, bearer)) throw new Error('The session changed before registration.')
     const credential = await holdRegistration(deps, token, bearer, owner)
     if (!current(deps, gen, bearer)) throw new Error('The session changed before registration.')
     const body = { token, timezone: timezone(deps), credential }
     const reply: { releasable?: unknown } | null = deps.putExpoToken ? await deps.putExpoToken(body)
       : await require('./api').api('/push/expo', { method: 'PUT', body, timeoutMs: 5_000 })
-    if (reply?.releasable !== true) {
-      await settleCredential(deps, credential)
-      throw new Error('The server did not acknowledge the release credential.')
-    }
+    if (reply?.releasable !== true) throw new Error('The server did not acknowledge the release credential.')
     await acknowledge(deps, token)
   })()
   registrations.add(request)
@@ -458,7 +453,7 @@ async function releaseLegacy(deps: PushDeps, legacy: Release, bearer: string | n
   const userId = pushUserId
   if (!bearer || !userId || (legacy.owner !== null && legacy.owner !== userId)) return
   const reply: { released?: unknown } | null = await require('./api').api('/push/expo', {
-    method: 'DELETE', body: { endpoint: legacy.endpoint, legacyOnly: true }, timeoutMs: 5_000,
+    method: 'DELETE', body: { endpoint: legacy.endpoint }, timeoutMs: 5_000,
   })
   if (legacy.owner !== userId && reply?.released !== true) return
   await updateReleases(deps, (saved) => saved.filter((release) =>
@@ -480,7 +475,7 @@ export function unregisterPush(deps: PushDeps = {}): Promise<void> | null {
   catch { return null }
   return (async () => {
     let endpoint = knownToken ?? null
-    let deleted = false
+    let settled = false
     try {
       const enrolledHere = enrolled(await marker)
       // Finish an already sent PUT before DELETE so it cannot recreate the row.
@@ -488,21 +483,23 @@ export function unregisterPush(deps: PushDeps = {}): Promise<void> | null {
       await writes
       if (!endpoint && enrolledHere) endpoint = await secure(deps).getItemAsync(PUSH_SECURE_KEY)
       const bearer = authToken(deps)
-      if (endpoint && pushUserId === userId && bearer) {
+      const live = liveRegistration(await readReleases(deps).catch(() => []), bearer)
+      settled = live?.acknowledged === true
+      if (endpoint && pushUserId === userId && bearer && !settled) {
         try {
           const body = { endpoint }
           const reply = deps.deleteExpoToken ? await deps.deleteExpoToken(body, 5_000)
             : await require('./api').api('/push/expo', { method: 'DELETE', body, timeoutMs: 5_000 })
-          deleted = true
-          await updateReleases(deps, (saved) => saved.filter((release) => release.endpoint !== endpoint || !(heldBy(release, bearer)
-            || (!isRegistration(release) && (release.owner === null ? reply?.released === true : release.owner === userId)))))
+          settled = true
+          await updateReleases(deps, (saved) => saved.filter((release) => isRegistration(release) || release.endpoint !== endpoint
+            || (release.owner === null ? reply?.released !== true : release.owner !== userId)))
         } catch { /* Server failure never prevents local logout. */ }
       }
-      await forget(deps, enrolledHere || endpoint != null, false, userId ?? await savedLearner(deps), deleted)
+      await forget(deps, enrolledHere || endpoint != null, false, userId ?? await savedLearner(deps), settled)
     } catch {
-      await forget(deps, endpoint != null, false, userId ?? await savedLearner(deps), deleted)
+      await forget(deps, endpoint != null, false, userId ?? await savedLearner(deps), settled)
     } finally {
-      if (deleted && unregisterToken?.endpoint === endpoint) unregisterToken = null
+      if (settled && unregisterToken?.endpoint === endpoint) unregisterToken = null
     }
   })()
 }

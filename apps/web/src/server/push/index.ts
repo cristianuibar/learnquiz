@@ -3,10 +3,10 @@ import { and, eq, isNotNull, isNull, ne, notExists, exists, sql } from 'drizzle-
 import { z } from 'zod'
 import { describeWindow, formatMinute, type PushSchedule } from '@learnquiz/api/schedule'
 import { getDb, type Db } from '@/db'
-import { attempts, pushPrefs, pushSubscriptions, sessions } from '@/db/schema'
+import { attempts, pushPrefs, pushRevocations, pushSubscriptions, sessions } from '@/db/schema'
 import { requireStaff } from '@/server/authz'
 import { getEnv } from '@/server/env'
-import { httpError } from '@/server/helpers'
+import { httpError, insertIf } from '@/server/helpers'
 import { getSessionUser } from '@/server/session'
 import { decodeKey, importSubscriberKey } from './crypto'
 import { previewItem } from './pick'
@@ -155,24 +155,26 @@ export const subscribeExpo = createServerFn({ method: 'POST' }).validator(z.obje
   const releaseHash = data.credential ? await hashCredential(data.credential) : null
   const now = Date.now()
   const seed = await seedWindow(db, user.id, data.timezone ?? 'UTC')
-  await db.batch([
+  const allowed = notExists(db.select().from(pushRevocations).where(eq(pushRevocations.hash, releaseHash ?? '')))
+  const [saved] = await db.batch([
     // A shared phone moves to whoever registers last.
-    db.insert(pushSubscriptions).values({ id: crypto.randomUUID(), userId: user.id, endpoint: data.token, p256dh: '', auth: '', releaseHash, createdAt: now })
-      .onConflictDoUpdate({ target: pushSubscriptions.endpoint, set: { userId: user.id, releaseHash } }),
-    db.insert(pushPrefs).values({ userId: user.id, enabled: true, paused: false, startMinute: seed.startMinute, endMinute: seed.endMinute, timezone: seed.timezone, updatedAt: now })
+    insertIf(db, pushSubscriptions, allowed, { id: crypto.randomUUID(), userId: user.id, endpoint: data.token, p256dh: '', auth: '', releaseHash, createdAt: now })
+      .onConflictDoUpdate({ target: pushSubscriptions.endpoint, set: { userId: user.id, releaseHash } }).returning({ id: pushSubscriptions.id }),
+    insertIf(db, pushPrefs, allowed, { userId: user.id, enabled: true, paused: false, startMinute: seed.startMinute, endMinute: seed.endMinute, timezone: seed.timezone, updatedAt: now })
       .onConflictDoUpdate({ target: pushPrefs.userId, set: { enabled: true, updatedAt: now } }),
   ])
+  if (!saved.length) throw httpError('This registration was already released.', 409)
   return { subscribed: true, releasable: releaseHash !== null }
 })
 
 const AnyEndpointInput = z.object({ endpoint: z.union([Endpoint, ExpoToken]) })
 
-export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpointInput.extend({ legacyOnly: z.boolean().optional() })).handler(async ({ data }) => {
+export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpointInput).handler(async ({ data }) => {
   const user = checkAccount(await getSessionUser())
   const db = getDb()
   const [released] = await db.batch([
     db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, user.id), eq(pushSubscriptions.endpoint, data.endpoint),
-      data.legacyOnly ? isNull(pushSubscriptions.releaseHash) : undefined)).returning({ id: pushSubscriptions.id }),
+      isNull(pushSubscriptions.releaseHash))).returning({ id: pushSubscriptions.id }),
     db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(eq(pushPrefs.userId, user.id), notExists(db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, user.id))))),
   ])
   return { subscribed: false, released: released.length > 0 }
@@ -180,8 +182,10 @@ export const unsubscribe = createServerFn({ method: 'POST' }).validator(AnyEndpo
 
 export const releaseExpoDevice = createServerFn({ method: 'POST' }).validator(z.object({ endpoint: ExpoToken, credential: ReleaseCredential })).handler(async ({ data }) => {
   const db = getDb()
-  const registration = and(eq(pushSubscriptions.endpoint, data.endpoint), eq(pushSubscriptions.releaseHash, await hashCredential(data.credential)))
+  const hash = await hashCredential(data.credential)
+  const registration = and(eq(pushSubscriptions.endpoint, data.endpoint), eq(pushSubscriptions.releaseHash, hash))
   await db.batch([
+    db.insert(pushRevocations).values({ hash, revokedAt: Date.now() }).onConflictDoNothing(),
     db.update(pushPrefs).set({ enabled: false, updatedAt: Date.now() }).where(and(
       eq(pushPrefs.userId, db.select({ userId: pushSubscriptions.userId }).from(pushSubscriptions).where(registration)),
       notExists(db.select().from(pushSubscriptions).where(and(eq(pushSubscriptions.userId, pushPrefs.userId), ne(pushSubscriptions.endpoint, data.endpoint)))),

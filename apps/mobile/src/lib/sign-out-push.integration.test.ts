@@ -79,11 +79,12 @@ function sharedPhone() {
   jest.useFakeTimers({ doNotFake: ['setImmediate'] })
   const saved = new Map<string, string>()
   const server = {
-    online: true, outdated: false, failing: [] as string[], loseReplies: false, refuseWrites: false, refuseReads: false, delayRelease: false,
+    online: true, outdated: false, failing: [] as string[], loseReplies: false, refuseWrites: false, refuseReads: false, delayRelease: false, delayWrite: false, delayDeletion: false,
     registration: null as { owner: string; credential: string | null } | null,
   }
   const releases: { endpoint: string; credential: string }[] = []
   const delayed: (() => void)[] = []
+  const revoked = new Set<string>()
   mockKv.clear()
   const respond = (status: number, body: unknown = {}) =>
     ({ ok: status < 400, status, text: async () => JSON.stringify(body), headers: { get: () => null } }) as unknown as Response
@@ -97,19 +98,33 @@ function sharedPhone() {
     if (route === 'GET /session') return owner ? respond(200, { user: { id: owner, name: owner, isAnonymous: false }, needsDisclosure: false }) : respond(401)
     if (route === 'PUT /push/expo') {
       if (!owner) return respond(401)
-      server.registration = { owner, credential: server.outdated ? null : body.credential }
+      const { outdated } = server
+      const write = () => {
+        if (!outdated && revoked.has(body.credential)) return false
+        server.registration = { owner, credential: outdated ? null : body.credential }
+        return true
+      }
+      if (server.delayWrite) { delayed.push(write); throw new TypeError('Network request failed') }
+      if (!write()) return respond(409)
       if (server.loseReplies) throw new TypeError('Network request failed')
       return respond(200, server.outdated ? { subscribed: true } : { subscribed: true, releasable: true })
     }
     if (route === 'DELETE /push/expo') {
       if (!owner) return respond(401)
-      const released = server.registration?.owner === owner && (server.outdated || !body.legacyOnly || server.registration.credential === null)
-      if (released) server.registration = null
-      return respond(200, server.outdated ? { subscribed: false } : { subscribed: false, released })
+      const { outdated } = server
+      const remove = () => {
+        const released = server.registration?.owner === owner && (outdated || server.registration.credential === null)
+        if (released) server.registration = null
+        return released
+      }
+      if (server.delayDeletion) { delayed.push(remove); throw new TypeError('Network request failed') }
+      const released = remove()
+      return respond(200, outdated ? { subscribed: false } : { subscribed: false, released })
     }
     if (route === 'DELETE /push/expo/device') {
       if (server.outdated) return respond(404)
       const deliver = () => {
+        revoked.add(body.credential)
         if (body.endpoint === phoneToken && body.credential && body.credential === server.registration?.credential) server.registration = null
       }
       releases.push(body)
@@ -424,4 +439,71 @@ test('a learner who signs in over another one is not registered from the earlier
   await phone.open()
   await phone.returnToApp()
   expect(server.registration).toEqual({ owner: 'ana', credential: null })
+})
+
+test('a registration written after its release was answered does not come back', async () => {
+  const { server, delayed, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  server.delayWrite = true
+  await phone.enable()
+  await phone.store.endSession(1_000)
+  await settle()
+  expect(delayed).toHaveLength(1)
+  delayed.forEach((write) => write())
+  expect(server.registration).toBeNull()
+})
+
+test.each(['while signed in', 'after the sign-out'])('a credential survives an outdated server that answers %s', async (moment) => {
+  const { server, launch } = sharedPhone()
+  const phone = await launch()
+  await phone.auth.signIn('ana', 'password')
+  if (moment === 'while signed in') {
+    server.loseReplies = true
+    await phone.enable()
+    server.loseReplies = false
+    server.outdated = true
+    server.failing = ['PUT /push/expo']
+    await phone.returnToApp()
+    server.online = false
+    await phone.store.endSession(1_000)
+  } else {
+    await phone.enable()
+    server.outdated = true
+    await phone.store.endSession(1_000)
+  }
+  await settle()
+  expect(server.registration).toEqual({ owner: 'ana', credential: expect.any(String) })
+  server.online = true
+  server.outdated = false
+  await jest.advanceTimersByTimeAsync(60_000)
+  expect(server.registration).toBeNull()
+})
+
+test('an older deletion that arrives late leaves a newer registration in place', async () => {
+  const { server, delayed, launch, install } = sharedPhone()
+  install()
+  const phone = await launch()
+  server.delayDeletion = true
+  await phone.store.endSession(1_000)
+  server.delayDeletion = false
+  await phone.auth.signIn('ana', 'password')
+  await phone.enable()
+  expect(delayed).toHaveLength(1)
+  delayed.forEach((remove) => remove())
+  expect(server.registration).toEqual({ owner: 'ana', credential: expect.any(String) })
+})
+
+test('the phone keeps only its eight newest releases', async () => {
+  const { saved, server, launch } = sharedPhone()
+  const phone = await launch()
+  server.failing = ['DELETE /push/expo/device']
+  for (let learner = 1; learner <= 10; learner++) {
+    await phone.auth.signIn(`learner${learner}`, 'password')
+    await phone.enable()
+    await phone.store.endSession(1_000)
+  }
+  await settle()
+  const owners = JSON.parse(saved.get('lq.push-release')!).map(({ owner }: { owner: string }) => owner)
+  expect(owners).toEqual([3, 4, 5, 6, 7, 8, 9, 10].map((learner) => `learner${learner}`))
 })

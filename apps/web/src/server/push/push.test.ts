@@ -19,9 +19,11 @@ vi.mock('@tanstack/react-start', () => ({
 }))
 vi.mock('@/db', () => ({ getDb: () => holder.db }))
 vi.mock('@/server/env', () => ({ getEnv: () => holder.env }))
+vi.mock('@tanstack/react-start/server-entry', () => ({ default: {} }))
 vi.mock('@/server/session', () => ({ getSessionUser: vi.fn() }))
 vi.mock('@tanstack/react-start/server', () => ({ setResponseStatus: vi.fn() }))
 
+import worker from '@/worker'
 import { handleV1 } from '../api-v1'
 import { getPushSettings, savePushPreferences, sendTestPush, subscribe, subscribeExpo, unsubscribe } from './index'
 import { sendPush } from './sender'
@@ -347,7 +349,7 @@ it('acknowledges only a registration it can release later', async () => {
 })
 
 it('releases a registration without a credential for its own learner only, never a newer one', async () => {
-  const legacy = { endpoint: phone, legacyOnly: true }
+  const legacy = { endpoint: phone }
   await register(learner)
   await release(crypto.randomUUID())
   vi.mocked(getSessionUser).mockResolvedValue(staff as never)
@@ -362,6 +364,42 @@ it('releases a registration without a credential for its own learner only, never
   await register(learner)
   expect((await v1('DELETE', '/push/expo', legacy, true)).body).toEqual({ subscribed: false, released: true })
   expect(rows('SELECT * FROM push_subscriptions')).toEqual([])
+})
+
+it('refuses a registration whose write is delayed past its release', async () => {
+  const credential = crypto.randomUUID()
+  await register(learner, crypto.randomUUID(), 'ExponentPushToken[tablet]')
+  raw.exec("UPDATE push_prefs SET enabled = 0 WHERE user_id = 'learner'")
+  const db = holder.db as Db
+  const batch = db.batch.bind(db)
+  let write!: () => void
+  const held = new Promise<void>((resolve) => { write = resolve })
+  let reached!: () => void
+  const waiting = new Promise<void>((resolve) => { reached = resolve })
+  vi.spyOn(db, 'batch').mockImplementationOnce((async (queries: Parameters<typeof batch>[0]) => { reached(); await held; return batch(queries) }) as unknown as typeof db.batch)
+  const registering = register(learner, credential)
+  await waiting
+  expect(await release(credential)).toEqual({ status: 200, body: { subscribed: false } })
+  write()
+  expect((await registering).status).toBe(409)
+  expect(rows('SELECT endpoint FROM push_subscriptions')).toEqual([{ endpoint: 'ExponentPushToken[tablet]' }])
+  expect(rows('SELECT enabled FROM push_prefs')).toEqual([{ enabled: 0 }])
+  expect((await register(learner, crypto.randomUUID())).status).toBe(200)
+})
+
+it('keeps a released credential refused for a day, then the scheduled run forgets it', async () => {
+  const credential = crypto.randomUUID()
+  await release(credential)
+  const released = Date.now()
+  const run = async (scheduledTime: number) => {
+    const tasks: Promise<unknown>[] = []
+    worker.scheduled({ scheduledTime } as ScheduledController, {} as Env, { waitUntil: (task: Promise<unknown>) => { tasks.push(task) } } as ExecutionContext)
+    await Promise.all(tasks)
+  }
+  await run(released + 86_400_000)
+  expect((await register(learner, credential)).status).toBe(409)
+  await run(released + 86_400_001)
+  expect(rows('SELECT * FROM push_revocations')).toEqual([])
 })
 
 it('leaves phone endpoints out of the push settings and still skips the browser prompt', async () => {

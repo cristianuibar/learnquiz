@@ -199,8 +199,7 @@ test('recordSkip uses SKIPS_KEY counts', async () => {
 })
 
 test('unregister deletes on the server then clears locally', async () => {
-  const { push, secure, store, deleteExpoToken, deps } = setup()
-  await push.enablePush(deps)
+  const { push, secure, store, deleteExpoToken, deps } = setup({ secureInitial: { 'lq.push-token': 'ExponentPushToken[abc]' }, storeInitial: { [PUSH_TOKEN_KEY]: true } })
   await expect(push.unregisterPush(deps)).resolves.toBeUndefined()
   expect(deleteExpoToken).toHaveBeenCalledWith({ endpoint: 'ExponentPushToken[abc]' }, 5000)
   expect(secure.data.get(push.PUSH_SECURE_KEY)).toBeUndefined()
@@ -209,8 +208,7 @@ test('unregister deletes on the server then clears locally', async () => {
 })
 
 test('unregister still clears locally when the DELETE fails', async () => {
-  const { push, secure, store, deleteExpoToken, deps } = setup({ deleteFails: true })
-  await push.enablePush(deps)
+  const { push, secure, store, deleteExpoToken, deps } = setup({ deleteFails: true, secureInitial: { 'lq.push-token': 'ExponentPushToken[abc]' }, storeInitial: { [PUSH_TOKEN_KEY]: true } })
   await expect(push.unregisterPush(deps)).resolves.toBeUndefined()
   expect(deleteExpoToken).toHaveBeenCalledTimes(1)
   expect(secure.data.get(push.PUSH_SECURE_KEY)).toBeUndefined()
@@ -224,20 +222,14 @@ test('unregister with no token performs no network call', async () => {
 })
 
 test('unregister returns null once known empty, so signOut stays synchronous', async () => {
-  const { push, deleteExpoToken, deps } = setup()
-  await push.enablePush(deps)
+  const { push, deleteExpoToken, deps } = setup({ secureInitial: { 'lq.push-token': 'ExponentPushToken[abc]' }, storeInitial: { [PUSH_TOKEN_KEY]: true } })
   await expect(push.unregisterPush(deps)).resolves.toBeUndefined()
   expect(push.unregisterPush(deps)).toBeNull()
   expect(deleteExpoToken).toHaveBeenCalledTimes(1)
 })
 
 test('unregister after a restart still deletes via storage (cold path)', async () => {
-  const first = setup()
-  await first.push.enablePush(first.deps)
-  const second = setup({
-    secureInitial: Object.fromEntries(first.secure.data),
-    storeInitial: Object.fromEntries(first.store.data),
-  })
+  const second = setup({ secureInitial: { 'lq.push-token': 'ExponentPushToken[abc]' }, storeInitial: { [PUSH_TOKEN_KEY]: true } })
   await expect(second.push.unregisterPush(second.deps)).resolves.toBeUndefined()
   expect(second.deleteExpoToken).toHaveBeenCalledWith({ endpoint: 'ExponentPushToken[abc]' }, 5000)
   expect(second.secure.data.size).toBe(0)
@@ -527,7 +519,7 @@ test('unregister waits for an in-flight PUT before deleting the server subscript
   const s = setup()
   let finishPost!: () => void
   s.putExpoToken.mockImplementationOnce(() => new Promise((resolve) => {
-    finishPost = () => resolve({ subscribed: true, releasable: true })
+    finishPost = () => resolve({ subscribed: true, releasable: false })
   }))
   const enabling = s.push.enablePush(s.deps)
   await flush()
@@ -538,7 +530,7 @@ test('unregister waits for an in-flight PUT before deleting the server subscript
   finishPost()
   await Promise.all([enabling, removing])
   expect(s.deleteExpoToken).toHaveBeenCalledTimes(1)
-  expect(s.secure.data.size).toBe(0)
+  expect(s.secure.data.has('lq.push-token')).toBe(false)
   expect(s.store.data.has(PUSH_TOKEN_KEY)).toBe(false)
 })
 
@@ -671,7 +663,7 @@ test.each([
   expect(s.auth.getToken()).toBeNull()
   await flush()
   expect(s.secure.data.has('lq.push-token')).toBe(false)
-  expect(s.secure.data.has('lq.push-release')).toBe(!deletes)
+  expect(s.secure.data.has('lq.push-release')).toBe(true)
 })
 
 test('a sign-in without a confirmed learner cannot delete the retained endpoint', async () => {
