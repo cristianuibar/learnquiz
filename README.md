@@ -41,38 +41,6 @@ commit dates and authorship.
 - **Community Vote.** See the [model documentation](docs/MODELS.md) for the build's
   use of Meta models.
 
-## For judges: try it in 2 minutes, no sign-up needed
-
-### (a) Learner
-
-Open https://app.learnquiz.com and choose **Continue as guest**: no account, no
-email. Type any topic at [/start](https://app.learnquiz.com/start), for example
-“How to keep a cactus alive”, and choose **Find my level**. Generation can take
-**1–4 minutes** when the Meta API is busy. Answer the placement, then open
-**Model trace** to see every Muse call: model, latency, tokens and cost.
-Guests have **150 model calls a day**; email accounts have **500**.
-
-### (b) Company portal (HR)
-
-Demo HR login (a public demo account; no sign-up): `judge@northwind.learnquiz.test` / `LearnQuiz-Judge-2026` at https://app.learnquiz.com/sign-in. It is an admin of the fictional Northwind Logistics demo company; choose **Got it** on **Before you start** the first time.
-
-Sign in at https://app.learnquiz.com/sign-in to explore the **Northwind Logistics**
-demo company:
-
-1. **Overview** for the company training summary.
-2. **Roles → Warehouse picker** for a curriculum with SOP quotes and critical steps.
-3. **Questions** for the role's question bank.
-4. **People → Morgan Chen → Training progress** for an employee's learning progress.
-5. **Roles → Create role → upload a PDF → Build curriculum** to try your own material.
-
-### (c) Android
-
-Install the [Android APK](https://github.com/cristianuibar/learnquiz/releases/latest/download/learnquiz.apk);
-sign in with a web account or open an invite. See [Android app](#android-app) for
-invite details.
-
-Facebook login is in Meta Development mode, so use **email or guest**.
-
 ## Quick start (self-host, step by step)
 
 Use Node.js 24 and pnpm 12.14.0, then:
@@ -125,6 +93,11 @@ has their own progress. Personal topics are also available at `/start`.
 
 ## Try it
 
+There is no shared demo account. Use guest access, create your own account, or join
+a company through an invite from its admin.
+
+- **Guest:** open https://app.learnquiz.com and choose **Continue as guest**. No
+  account or email is needed.
 - **Web:** at https://app.learnquiz.com/sign-in choose **Create an account** with
   email and password, then open https://app.learnquiz.com/start. Enter a topic,
   optionally paste your material, and choose **Find my level**. An account has a
@@ -195,8 +168,8 @@ monetary charge and still count toward the daily model-call cap. Billing rates a
 units for these models will be added separately.
 
 Voice answers and new diagrams are disabled until an official model path exists: the
-web app hides the record button with a short note, and visual concepts without a
-stored diagram say diagrams are unavailable. Company curricula, shared question banks
+web and Android apps hide the record button with a short note, and on the web visual
+concepts without a stored diagram say diagrams are unavailable. Company curricula, shared question banks
 and procedure flowcharts are paused for the same reason; the company portal says so,
 and training that is already built, its people and progress keep working.
 

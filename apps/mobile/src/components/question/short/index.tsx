@@ -20,18 +20,19 @@ export function ShortBody(props: QuestionBodyProps) {
   return (
     <View style={{ gap: space[3] }}>
       {item.image && <DiagramImage image={item.image} />}
-      {voiceSessionId ? <VoiceAnswer {...props} sessionId={voiceSessionId} /> : <TypedAnswer {...props} />}
+      {voiceSessionId ? <VoiceAnswer {...props} sessionId={voiceSessionId} /> : <TypedAnswer {...props} helper={voiceCopy.unavailable} />}
     </View>
   )
 }
 
-function TypedAnswer({ answer, onAnswer, marks, disabled, fieldRef }: QuestionBodyProps & { fieldRef?: Ref<TextInputInstance> }) {
+function TypedAnswer({ answer, onAnswer, marks, disabled, fieldRef, helper }: QuestionBodyProps & { fieldRef?: Ref<TextInputInstance>; helper?: string }) {
   const { colors } = useTheme()
   const readOnly = disabled || marks !== null
   return (
     <TextField
       ref={fieldRef}
       label="Your answer"
+      helper={helper}
       value={answer.text ?? ''}
       onChangeText={(text) => onAnswer({ text })}
       editable={!readOnly}
@@ -80,7 +81,7 @@ function VoiceAnswer(props: QuestionBodyProps & { sessionId: string }) {
   }, [capturing])
   useEffect(() => () => captureChanged.current?.(false), [])
 
-  if (!state.available) return <TypedAnswer {...props} fieldRef={fieldRef} />
+  if (!state.available) return <TypedAnswer {...props} fieldRef={fieldRef} helper={voiceCopy.unavailable} />
   const step = marks !== null ? 'review' : state.step
   const alert = state.alert && marks === null ? (
     <View style={{ gap: space[2], alignSelf: 'stretch' }}>

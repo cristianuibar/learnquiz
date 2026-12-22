@@ -8,6 +8,7 @@ import QuickSessionScreen from './app/play/quick/[itemId]'
 import { useHeadingFocus } from './components/ui/Screen'
 import { ReadAloudButton } from './components/session/ReadAloudButton'
 import { api, postForm } from './lib/api'
+import { voiceAnswers } from './lib/session/voice'
 import { ThemeProvider } from './theme/ThemeProvider'
 
 jest.mock('expo-router', () => {
@@ -181,7 +182,8 @@ test.each([
 
 const short: ItemView = { ...item, format: 'short', stem: 'A carton is stuck in the conveyor. What do you do?', blank: null }
 
-test('a short answer offers recording when the session allows voice', async () => {
+test('a short answer offers recording when the app and the session allow voice', async () => {
+  jest.replaceProperty(voiceAnswers, 'enabled', true)
   await session(short, true)
   expect(await screen.findByRole('togglebutton', { name: 'Record answer' })).toBeOnTheScreen()
   expect(screen.getByText('Tap to record')).toBeOnTheScreen()
@@ -189,15 +191,18 @@ test('a short answer offers recording when the session allows voice', async () =
   expect(screen.queryByLabelText('Your answer')).toBeNull()
 })
 
-test.each([false, undefined])('a role topic or an older server (voiceEnabled %s) types the short answer only', async (voiceEnabled) => {
+test.each([true, false, undefined])('voice is off by default (server voiceEnabled %s): the learner types and sees why', async (voiceEnabled) => {
   await session(short, voiceEnabled)
-  expect(await screen.findByLabelText('Your answer')).toBeOnTheScreen()
+  await fireEvent.changeText(await screen.findByLabelText('Your answer'), 'Hit the stop button')
+  expect(screen.getByLabelText('Your answer')).toHaveProp('value', 'Hit the stop button')
+  expect(screen.getByText('Voice answers are unavailable. Type your answer.')).toBeOnTheScreen()
   expect(screen.queryByRole('togglebutton', { name: 'Record answer' })).toBeNull()
   expect(screen.queryByText('Tap to record')).toBeNull()
 })
 
 test('Read aloud is blocked from the record tap until the transcript lands', async () => {
   const readAloudBlocked = () => jest.mocked(ReadAloudButton).mock.lastCall?.[0].blocked
+  jest.replaceProperty(voiceAnswers, 'enabled', true)
   let transcribe!: (text: unknown) => void
   jest.mocked(postForm).mockImplementation(() => new Promise((done) => { transcribe = done }))
   await session(short, true)

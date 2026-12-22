@@ -48,7 +48,7 @@ export default function TodayScreen() {
       const tag = heading.current && findNodeHandle(heading.current)
       if (tag != null) AccessibilityInfo.setAccessibilityFocus(tag)
     }
-    if (!refreshing) retryStartedWithFocus.current = false
+    if (!refreshing && status !== 'loading') retryStartedWithFocus.current = false
   }, [status, refreshing])
 
   // A cached done plan stays quiet until the network confirms the reward.

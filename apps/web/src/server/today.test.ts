@@ -379,6 +379,30 @@ describe('getToday', () => {
   })
 
   describe('reviews', () => {
+    it('credits four same-day reviews after placement and keeps six due in the quest total', async () => {
+      personal()
+      unit('un1', 0)
+      concept('c1', 'un1')
+      place()
+      session('placement', 'placement', NOW - 3600_000, 0)
+      session('practice', 'session', NOW, 0)
+      for (let i = 1; i <= 10; i++) {
+        const id = `i${i}`
+        item(id, 'c1', { due: i <= 4 ? NOW + DAY : NOW - 1000 })
+        attempt(id, 'c1', NOW - 7200_000, 'placement', 0)
+        if (i <= 4) attempt(id, 'c1', NOW - 2000, 'practice')
+      }
+      // Neither a first answer nor a repeat within practice clears a review.
+      item('new', 'c1')
+      attempt('new', 'c1', NOW - 1000, 'practice')
+      attempt('new', 'c1', NOW, 'practice')
+
+      const today = await getToday()
+      expect(todayView(today, new Date(NOW)).quests).toContainEqual(
+        expect.objectContaining({ key: 'reviews', count: '4 of 10' }),
+      )
+    })
+
     it('counts 4 reviews left and 2 cleared today, with the earliest future due as the next review', async () => {
       personal()
       unit('un1', 0)
@@ -388,12 +412,12 @@ describe('getToday', () => {
       item('k1', 'c1', { due: NOW + 3 * DAY })
       item('k2', 'c1', { due: NOW + 2 * DAY })
       for (const id of ['k1', 'k2']) {
-        attempt(id, 'c1', DAY_START - 3600_000)
-        attempt(id, 'c1', DAY_START + 3600_000)
+        attempt(id, 'c1', DAY_START - 3600_000, 'yesterday')
+        attempt(id, 'c1', DAY_START + 3600_000, 'today')
       }
       // Answered only today (first sight) or only before today: neither is a cleared review.
       item('n1', 'c1', { due: NOW + 5 * DAY })
-      attempt('n1', 'c1', DAY_START + 7200_000)
+      attempt('n1', 'c1', DAY_START + 7200_000, 'today')
       item('o1', 'c1', { due: NOW + 6 * DAY })
       attempt('o1', 'c1', DAY_START - 7200_000)
       const { topic, plan } = await getToday()
