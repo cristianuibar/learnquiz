@@ -5,7 +5,7 @@ import { api, ApiError, authCall } from './api'
 import { getToken, handleUnauthorized, loadToken, signOut, subscribeAuth } from './auth'
 import { releaseReplayHolds } from './held-target'
 import * as kv from './kv'
-import { setPushUser } from './push'
+import { recoverPush, setPushUser } from './push'
 import { tokenFingerprint } from './token-fingerprint'
 
 export type { Branding, SessionUser } from '@learnquiz/api'
@@ -165,6 +165,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       stored.current = saved
       offline.current = false
       setState({ status: 'ready', ...next, bearer: token })
+      recoverPush()
     } catch {
       // Local storage failed (clearing another learner's data, or a 401's cleanup).
       // Never show the shell over data that may not belong to this learner.

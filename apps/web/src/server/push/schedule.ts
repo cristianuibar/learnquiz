@@ -1,7 +1,7 @@
-import { and, eq, exists, notExists, sql } from 'drizzle-orm'
+import { and, eq, exists, lt, notExists, sql } from 'drizzle-orm'
 import { getDb, type Db } from '@/db'
 import { user } from '@/db/auth-schema'
-import { pushLog, pushPrefs, pushSubscriptions } from '@/db/schema'
+import { pushLog, pushPrefs, pushRevocations, pushSubscriptions } from '@/db/schema'
 import { getEnv } from '@/server/env'
 import { capPolicy, effectiveWindow, inWindow, pushContext } from './window'
 import { pickPushItem } from './pick'
@@ -11,6 +11,10 @@ const MIN_GAP_MS = 60 * 60 * 1000
 const MAX_TTL_SECONDS = 3600
 
 const DAY_MS = 86_400_000
+
+export async function deleteOldRevocations(now: number, db: Db = getDb()) {
+  await db.delete(pushRevocations).where(lt(pushRevocations.revokedAt, now - DAY_MS))
+}
 
 // The wall-clock time in `timeZone` at instant `at`, read as if it were UTC (whole seconds).
 function wallClock(timeZone: string, at: number) {

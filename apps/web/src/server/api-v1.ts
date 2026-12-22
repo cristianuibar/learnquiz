@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { handleMobileFacebook } from '@/server/mobile-facebook'
 import { getConceptItems, getTopicPath } from '@/server/curriculum'
 import { generateConceptDiagram } from '@/server/diagrams'
@@ -7,7 +8,7 @@ import { getCompanyBranding } from '@/server/org-settings'
 import { answerItem, endSession, getSession, nextItem, prepareNextSession, reportItem, startMiniSession, startPlacement, startSession, transcribeAnswer } from '@/server/play'
 import { getUnitProcedure } from '@/server/procedure'
 import { getProfile } from '@/server/profile'
-import { getPushSettings, savePushPreferences, subscribeExpo, unsubscribe } from '@/server/push'
+import { getPushSettings, releaseExpoDevice, savePushPreferences, subscribeExpo, unsubscribe } from '@/server/push'
 import { acceptDisclosure, getSessionFn } from '@/server/session-fn'
 import { getToday } from '@/server/today'
 
@@ -47,6 +48,7 @@ export const v1Routes: V1Route[] = [
   { method: 'PUT', pattern: '/push/preferences', fn: savePushPreferences },
   { method: 'PUT', pattern: '/push/expo', fn: subscribeExpo },
   { method: 'DELETE', pattern: '/push/expo', fn: unsubscribe },
+  { method: 'DELETE', pattern: '/push/expo/device', fn: releaseExpoDevice, public: true },
 ]
 
 function match(pattern: string, path: string): Record<string, string> | null {
@@ -125,7 +127,7 @@ export async function handleV1(request: Request): Promise<Response> {
     const err = e as { status?: number; issues?: unknown; message?: string }
     const status = typeof err?.status === 'number' ? err.status : isValidationError(err) ? 400 : 500
     // An unexpected failure keeps its details in the server log, not in the response.
-    if (status >= 500) console.error('api/v1', request.method, path, e)
+    if (status >= 500) console.error('api/v1', request.method, path, e instanceof DrizzleQueryError ? { query: e.query, cause: e.cause } : e)
     return json({ error: status >= 500 && typeof err?.status !== 'number' ? 'Internal error' : (err?.message ?? 'Error') }, status)
   }
 }

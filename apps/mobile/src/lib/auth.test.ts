@@ -19,10 +19,10 @@ beforeEach(() => {
 })
 
 test('loads the secure token once and signs in with the returned bearer', async () => {
-  jest.mocked(SecureStore.getItemAsync).mockResolvedValue('restored-token')
+  jest.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => key === 'lq.token' ? 'restored-token' : null)
   await expect(auth.loadToken()).resolves.toBe('restored-token')
   await auth.loadToken()
-  expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(SecureStore.getItemAsync).mock.calls.filter(([key]) => key === 'lq.token')).toHaveLength(1)
   const listener = jest.fn()
   auth.subscribeAuth(listener)
   await auth.signIn('learner@example.com', 'password')

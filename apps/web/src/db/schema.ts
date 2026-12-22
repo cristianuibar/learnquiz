@@ -282,8 +282,14 @@ export const pushSubscriptions = sqliteTable('push_subscriptions', {
   endpoint: text('endpoint').notNull().unique(),
   p256dh: text('p256dh').notNull(),
   auth: text('auth').notNull(),
+  releaseHash: text('release_hash'),
   createdAt: integer('created_at').notNull(),
 }, (t) => [index('push_subscriptions_user_idx').on(t.userId)])
+
+export const pushRevocations = sqliteTable('push_revocations', {
+  hash: text('hash').primaryKey(),
+  revokedAt: integer('revoked_at').notNull(),
+}, (t) => [index('push_revocations_revoked_at_idx').on(t.revokedAt)])
 
 export const pushPrefs = sqliteTable('push_prefs', {
   userId: text('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
