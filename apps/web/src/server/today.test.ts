@@ -261,6 +261,18 @@ describe('getToday', () => {
     expect((await getToday()).role?.paused).toBeUndefined()
   })
 
+  it('reports the remaining failure when a retried concept waits for a question model', async () => {
+    role()
+    unit('un1', 0)
+    concept('c1', 'un1', 'pending')
+    concept('c2', 'un1', 'failed')
+    holder.env.JOB_MODELS = undefined
+    expect((await getToday()).role).toMatchObject({ failed: true, paused: true, building: null })
+
+    holder.env.JOB_MODELS = queueEnv.JOB_MODELS
+    expect((await getToday()).role).toMatchObject({ failed: false, building: { ready: 0, total: 1 } })
+  })
+
   it('keeps partly built role training playable', async () => {
     role()
     basics()
