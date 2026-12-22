@@ -21,7 +21,7 @@ export function Managers() {
               className="h-auto w-full desk"
             />
             <figcaption className="t-caption muted">
-              Company portal, People. Northwind Logistics is a demo company; names and numbers are illustrative.
+              Company portal, People. Illustration with a fictional company, people and numbers.
             </figcaption>
           </figure>
           <figure className="mgr-phone">
