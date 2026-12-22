@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.mocked(getCompanySettings).mockResolvedValue(settings)
   vi.mocked(getOrgOverview).mockResolvedValue(overview as never)
   vi.mocked(listRoles).mockResolvedValue({
-    name: 'Northwind', slug: 'northwind', readOnly: true,
+    name: 'Northwind', slug: 'northwind', readOnly: true, questionsPaused: false,
     roles: [{ ...detail.role, topicStatus: 'ready', documentCount: 1, failedDocuments: 0, failedConcepts: 0, pausedConcepts: 0, conceptsReady: 12, conceptsTotal: 12, preparing: false, peopleCount: 3 }],
   })
   session('admin')
@@ -152,7 +152,7 @@ it('returns to the staff Overview when the role detail breadcrumb is clicked', a
     name: 'Northwind', slug: 'northwind', readOnly: true, generationPaused: false, nextStep: null, roles: [],
     training: { employees: 3, proficientEmployees: 1, daysToProficiency: 5, criticalErrorsThisWeek: 1, documentsToReview: 0, firstProficientUserId: 'learner1', openErrorUserId: 'learner2' },
   })
-  vi.mocked(listRoles).mockResolvedValue({ name: 'Northwind', slug: 'northwind', readOnly: true, roles: [] })
+  vi.mocked(listRoles).mockResolvedValue({ name: 'Northwind', slug: 'northwind', readOnly: true, questionsPaused: false, roles: [] })
   const { container, router } = await renderAt('/admin/companies/northwind/portal/roles/picker')
   const crumb = container.querySelector<HTMLAnchorElement>('nav[aria-label="Breadcrumb"] a')!
   await act(async () => { crumb.click() })

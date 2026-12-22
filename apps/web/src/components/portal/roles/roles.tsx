@@ -102,7 +102,9 @@ export function Roles({ org, readOnly = false }: { org: Org; readOnly?: boolean 
           >
             <strong>{r.name} training {roleTrainingStatus(r) === 'Partly ready' ? 'is partly ready' : 'failed'}.</strong>{' '}
             {retryQuestions
-              ? `Questions could not be made for ${plural(r.failedConcepts, 'concept', 'concepts')}. Open the role to retry them.`
+              ? org.questionsPaused
+                ? `${plural(r.failedConcepts, 'concept has', 'concepts have')} no questions. Question generation is paused. You can retry them once generation resumes.`
+                : `Questions could not be made for ${plural(r.failedConcepts, 'concept', 'concepts')}. Open the role to retry them.`
               : r.failedDocuments > 0
               ? `${plural(r.failedDocuments, 'document', 'documents')} ${r.failedDocuments === 1 ? 'has' : 'have'} no selectable text. Replace them or paste the text.`
               : r.documentCount > 0

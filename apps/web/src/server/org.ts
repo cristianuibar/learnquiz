@@ -169,7 +169,7 @@ export const listRoles = createServerFn({ method: 'GET' })
   .handler(async ({ data }) => {
     const { org, readOnly } = await requireOrgReader(data.slug)
     const roles = await roleSummaries(org.id)
-    return { name: org.name, slug: org.slug, readOnly, roles: roles.map(({ people, documents, ...role }) => ({ ...role, peopleCount: people, documentCount: documents })) }
+    return { name: org.name, slug: org.slug, readOnly, questionsPaused: conceptQueuePaused(), roles: roles.map(({ people, documents, ...role }) => ({ ...role, peopleCount: people, documentCount: documents })) }
   })
 
 // Partners pick roles by name, so two active roles in one company must not share a name.
