@@ -1,7 +1,7 @@
 import { MAX_VOICE_SECONDS, VOICE_SAMPLE_RATE } from '@learnquiz/api/voice'
 import { ApiError } from '../api'
 import { isCanonicalVoiceWav } from './wav'
-import { levelBars, uploadFailure, voiceCopy, voiceSessionId, VoiceAnswerController, type VoicePermission, type VoicePorts } from './voice'
+import { levelBars, uploadFailure, voiceAnswers, voiceCopy, voiceSessionId, VoiceAnswerController, type VoicePermission, type VoicePorts } from './voice'
 
 jest.mock('../auth', () => ({ getToken: () => null, handleUnauthorized: async () => {} }))
 
@@ -54,7 +54,11 @@ async function recording(t: ReturnType<typeof setup>) {
   expect(t.voice.getState().step).toBe('recording')
 }
 
-test('offers voice only when the session says so; role topics and old servers type only', () => {
+afterEach(() => jest.restoreAllMocks())
+
+test('offers voice only when the app allows it and the session says so; role topics and old servers type only', () => {
+  expect(voiceSessionId({ id: 's1', voiceEnabled: true })).toBeNull()
+  jest.replaceProperty(voiceAnswers, 'enabled', true)
   expect(voiceSessionId({ id: 's1', voiceEnabled: true })).toBe('s1')
   expect(voiceSessionId({ id: 's1', voiceEnabled: false })).toBeNull()
   expect(voiceSessionId({ id: 's1' })).toBeNull()
