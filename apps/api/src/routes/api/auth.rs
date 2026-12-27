@@ -1,0 +1,142 @@
+use laravel::{http::middleware::Throttle, prelude::*};
+use utoipa::{OpenApi, ToSchema};
+
+use crate::auth::{self, Channel, SignedIn};
+use crate::http::middleware::{require_org_admin, web_write};
+
+#[derive(OpenApi)]
+#[openapi(paths(
+    register,
+    login,
+    guest,
+    refresh,
+    me,
+    logout,
+    admin,
+    web_register,
+    web_login,
+    web_guest,
+    web_me,
+    web_logout
+))]
+pub struct Docs;
+
+pub fn routes(route: &mut Router) {
+    route
+        .middleware(Throttle::per_minute(30).bucket("auth"))
+        .group(|route| {
+            route.post("/api/v1/auth/register", register);
+            route.post("/api/v1/auth/login", login);
+            route.post("/api/v1/auth/guest", guest);
+            route.post("/api/v1/auth/refresh", refresh);
+            route.middleware(web_write).group(|route| {
+                route.post("/auth/register", web_register);
+                route.post("/auth/login", web_login);
+                route.post("/auth/guest", web_guest);
+                route.post("/auth/logout", web_logout);
+            });
+        });
+    route.get("/auth/me", web_me);
+    route.get("/api/v1/auth/me", me);
+    route.post("/api/v1/auth/logout", logout);
+    route.get("/api/v1/organizations/{id}/admin", admin);
+}
+
+#[laravel::input]
+#[validate(anyone)]
+#[derive(ToSchema)]
+struct Registration {
+    name: String,
+    email: String,
+    password: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+#[derive(ToSchema)]
+struct Credentials {
+    email: String,
+    password: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+#[derive(ToSchema)]
+struct Refresh {
+    #[serde(rename = "refreshToken")]
+    refresh_token: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/register", request_body = Registration,
+    responses((status = 200, body = SignedIn), (status = 409), (status = 422)))]
+async fn register(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Registration>()?;
+    Channel::Mobile
+        .register(&request, input.name, input.email, input.password)
+        .await
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/login", request_body = Credentials,
+    responses((status = 200, body = SignedIn), (status = 401)))]
+async fn login(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Credentials>()?;
+    Channel::Mobile.login(input.email, input.password).await
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/guest", responses((status = 200, body = SignedIn)))]
+async fn guest() -> laravel::Result<Response> {
+    Channel::Mobile.guest().await
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/refresh", request_body = Refresh,
+    responses((status = 200, body = SignedIn), (status = 401)))]
+async fn refresh(request: Request) -> laravel::Result<Response> {
+    auth::refresh(request.json::<Refresh>()?.refresh_token).await
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/me", responses((status = 200, body = SignedIn), (status = 401)))]
+async fn me(request: Request) -> laravel::Result<Response> {
+    Ok(Channel::Mobile.require(&request).await?.profile())
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/logout", responses((status = 204), (status = 401)))]
+async fn logout(request: Request) -> laravel::Result<Response> {
+    Channel::Mobile.logout(&request).await
+}
+
+#[utoipa::path(get, path = "/api/v1/organizations/{id}/admin", params(("id" = String, Path)),
+    responses((status = 200, body = SignedIn), (status = 401), (status = 403)))]
+async fn admin(request: Request) -> laravel::Result<Response> {
+    Ok(require_org_admin(&request).await?.profile())
+}
+
+#[utoipa::path(post, path = "/auth/register", request_body = Registration,
+    responses((status = 200, body = SignedIn), (status = 403), (status = 409), (status = 422)))]
+async fn web_register(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Registration>()?;
+    Channel::Web
+        .register(&request, input.name, input.email, input.password)
+        .await
+}
+
+#[utoipa::path(post, path = "/auth/login", request_body = Credentials,
+    responses((status = 200, body = SignedIn), (status = 401), (status = 403)))]
+async fn web_login(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Credentials>()?;
+    Channel::Web.login(input.email, input.password).await
+}
+
+#[utoipa::path(post, path = "/auth/guest", responses((status = 200, body = SignedIn), (status = 403)))]
+async fn web_guest() -> laravel::Result<Response> {
+    Channel::Web.guest().await
+}
+
+#[utoipa::path(get, path = "/auth/me", responses((status = 200, body = SignedIn), (status = 401)))]
+async fn web_me(request: Request) -> laravel::Result<Response> {
+    Ok(Channel::Web.require(&request).await?.profile())
+}
+
+#[utoipa::path(post, path = "/auth/logout", responses((status = 204), (status = 401), (status = 403)))]
+async fn web_logout(request: Request) -> laravel::Result<Response> {
+    Channel::Web.logout(&request).await
+}

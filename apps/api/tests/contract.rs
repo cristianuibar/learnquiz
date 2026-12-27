@@ -1,0 +1,219 @@
+use laravel::{db, testing::prelude::*};
+use serde_json::json;
+
+#[laravel::test]
+async fn readiness_tracks_the_database_while_liveness_stays_up(
+    app: Application,
+) -> laravel::Result<()> {
+    app.get("/preflight")
+        .await
+        .assert_status(200)
+        .assert_json_path("status", "ok");
+    db::query!("ALTER TABLE push_log RENAME TO offline_push_log")
+        .statement()
+        .await?;
+    app.get("/preflight")
+        .await
+        .assert_status(503)
+        .assert_json_path("status", "unavailable");
+    app.get("/health")
+        .await
+        .assert_status(200)
+        .assert_json_path("status", "ok");
+    Ok(())
+}
+
+#[laravel::test]
+async fn public_contract_and_inertia_entry(app: Application) {
+    let response = app.get("/api/openapi.json").await;
+    response.assert_status(200);
+    let doc = response.json();
+    for (path, method) in [
+        ("/health", "get"),
+        ("/preflight", "get"),
+        ("/api/v1/auth/login", "post"),
+    ] {
+        assert!(
+            doc["paths"][path][method]["responses"]["200"].is_object(),
+            "{path}"
+        );
+    }
+    app.get("/")
+        .await
+        .assert_status(200)
+        .assert_see("/build/app.js");
+    app.get("/")
+        .header("X-Inertia", "true")
+        .await
+        .assert_status(200)
+        .assert_json_path("component", "Home");
+}
+
+fn credentials() -> serde_json::Value {
+    json!({"email":"student@example.com","name":"Student","password":"a long passphrase"})
+}
+
+#[laravel::test]
+async fn web_cookie_requires_same_origin_writes_and_dies_on_logout(app: Application) {
+    let xhr = "XMLHttpRequest";
+    app.post("/auth/register")
+        .json(credentials())
+        .await
+        .assert_status(403);
+    let registered = app
+        .post("/auth/register")
+        .header("X-Requested-With", xhr)
+        .json(credentials())
+        .await;
+    registered.assert_status(200);
+    app.get("/auth/me")
+        .with_cookies_from(&registered)
+        .await
+        .assert_status(200)
+        .assert_json_path("user.email", "student@example.com");
+    app.get("/api/v1/auth/me")
+        .with_cookies_from(&registered)
+        .await
+        .assert_status(401);
+    app.post("/auth/logout")
+        .with_cookies_from(&registered)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.post("/auth/logout")
+        .with_cookies_from(&registered)
+        .header("X-Requested-With", xhr)
+        .json(json!({}))
+        .await
+        .assert_status(204);
+    app.get("/auth/me")
+        .with_cookies_from(&registered)
+        .await
+        .assert_status(401);
+    let login = app
+        .post("/auth/login")
+        .header("X-Requested-With", xhr)
+        .json(credentials())
+        .await;
+    login.assert_status(200);
+    app.get("/auth/me")
+        .with_cookies_from(&login)
+        .await
+        .assert_status(200);
+}
+
+#[laravel::test]
+async fn guest_upgrade_preserves_progress_and_rotates_mobile_credentials(
+    app: Application,
+) -> laravel::Result<()> {
+    let guest = app.post("/api/v1/auth/guest").json(json!({})).await;
+    guest
+        .assert_status(200)
+        .assert_json_path("user.isAnonymous", true);
+    let guest = guest.json();
+    let id = guest["user"]["id"].as_str().unwrap();
+    let access = guest["accessToken"].as_str().unwrap();
+    db::query!("INSERT INTO push_prefs(user_id,enabled) VALUES ({id},true)")
+        .insert()
+        .await?;
+    let account = app
+        .post("/api/v1/auth/register")
+        .token(access)
+        .json(credentials())
+        .await;
+    account
+        .assert_status(200)
+        .assert_json_path("user.id", id)
+        .assert_json_path("user.isAnonymous", false);
+    assert_eq!(
+        db::query!("SELECT enabled FROM push_prefs WHERE user_id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    app.get("/api/v1/auth/me")
+        .token(access)
+        .await
+        .assert_status(401);
+    app.post("/api/v1/auth/refresh")
+        .json(json!({"refreshToken":guest["refreshToken"]}))
+        .await
+        .assert_status(401);
+    let pair = account.json();
+    let refresh = pair["refreshToken"].as_str().unwrap();
+    app.get("/api/v1/auth/me")
+        .token(refresh)
+        .await
+        .assert_status(401);
+    let rotated = app
+        .post("/api/v1/auth/refresh")
+        .json(json!({"refreshToken":refresh}))
+        .await;
+    rotated.assert_status(200);
+    app.post("/api/v1/auth/refresh")
+        .json(json!({"refreshToken":refresh}))
+        .await
+        .assert_status(401);
+    let rotated = rotated.json();
+    let token = rotated["accessToken"].as_str().unwrap();
+    app.get("/api/v1/auth/me")
+        .token(token)
+        .await
+        .assert_status(200)
+        .assert_json_path("user.id", id);
+    app.post("/api/v1/auth/logout")
+        .token(token)
+        .json(json!({}))
+        .await
+        .assert_status(204);
+    app.get("/api/v1/auth/me")
+        .token(token)
+        .await
+        .assert_status(401);
+    app.post("/api/v1/auth/refresh")
+        .json(json!({"refreshToken":rotated["refreshToken"]}))
+        .await
+        .assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn login_checks_password_and_rechecks_membership_and_bans(
+    app: Application,
+) -> laravel::Result<()> {
+    app.post("/api/v1/auth/register")
+        .json(credentials())
+        .await
+        .assert_status(200);
+    let mut invalid = credentials();
+    invalid["password"] = json!("incorrect password");
+    app.post("/api/v1/auth/login")
+        .json(invalid)
+        .await
+        .assert_status(401);
+    let login = app.post("/api/v1/auth/login").json(credentials()).await;
+    login.assert_status(200);
+    let login = login.json();
+    let token = login["accessToken"].as_str().unwrap();
+    let id = login["user"]["id"].as_str().unwrap();
+    db::query!("INSERT INTO organization(id,name,slug) VALUES ('a','A','a'), ('b','B','b')")
+        .insert()
+        .await?;
+    db::query!("INSERT INTO member(organization_id,user_id,role) VALUES ('a',{id},'admin'), ('b',{id},'member')").insert().await?;
+    app.get("/api/v1/organizations/a/admin")
+        .token(token)
+        .await
+        .assert_status(200);
+    app.get("/api/v1/organizations/b/admin")
+        .token(token)
+        .await
+        .assert_status(403);
+    db::query!("UPDATE \"user\" SET banned=true WHERE id={id}")
+        .statement()
+        .await?;
+    app.get("/api/v1/organizations/a/admin")
+        .token(token)
+        .await
+        .assert_status(401);
+    Ok(())
+}

@@ -24,3 +24,35 @@ jobs:
       - run: pnpm build
       - run: pnpm --filter @learnquiz/web exec drizzle-kit check
       - run: pnpm --filter @learnquiz/web exec wrangler types --check --env-file .dev.vars.example
+
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: learnquiz_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/learnquiz_test
+      RUST_MIN_STACK: 8388608
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm --prefix resources/js ci && npm --prefix resources/js run build
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --check
+      - run: cargo +stable check --locked --all-targets
+      - run: cargo +stable test --locked
