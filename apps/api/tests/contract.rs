@@ -28,6 +28,14 @@ async fn public_contract_and_inertia_entry(app: Application) {
     let response = app.get("/api/openapi.json").await;
     response.assert_status(200);
     let doc = response.json();
+    let mut ids = std::collections::HashSet::new();
+    for path in doc["paths"].as_object().unwrap().values() {
+        for operation in path.as_object().unwrap().values() {
+            if let Some(id) = operation["operationId"].as_str() {
+                assert!(ids.insert(id), "duplicate OpenAPI operation ID {id}");
+            }
+        }
+    }
     for (path, method) in [
         ("/health", "get"),
         ("/preflight", "get"),
@@ -273,6 +281,8 @@ async fn existing_account_login_claims_guest_learning_only_after_password_verifi
     db::query!("INSERT INTO topics(id,learner_id,title) VALUES ('topic',{id},'Practice')")
         .insert()
         .await?;
+    db::query!("INSERT INTO generation_jobs(topic_id,user_id,kind,target) VALUES ('topic',{id},'curriculum','topic')")
+        .insert().await?;
     db::query!("INSERT INTO learner_topic(learner_id,topic_id,xp) VALUES ({id},'topic',42)")
         .insert()
         .await?;
@@ -309,6 +319,13 @@ async fn existing_account_login_claims_guest_learning_only_after_password_verifi
     .scalar::<i32>()
     .await?;
     assert_eq!(xp, Some(42));
+    assert_eq!(
+        db::query!("SELECT user_id FROM generation_jobs WHERE topic_id='topic'")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some(owner)
+    );
     assert_eq!(
         db::query!("SELECT count(*) FROM badges WHERE learner_id={owner}")
             .scalar::<i64>()

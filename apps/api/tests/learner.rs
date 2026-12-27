@@ -71,6 +71,15 @@ async fn placement_and_practice_record_each_slot_and_completion_once(
         .await?;
     let today = get(&app, token, "today").await;
     assert_eq!(today["role"]["company"], "Lab");
+    db::query!("UPDATE concepts SET gen_status='pending' WHERE id='stop'")
+        .update()
+        .await?;
+    let pending = get(&app, token, "today").await;
+    assert_eq!(pending["role"]["paused"], true);
+    assert_eq!(pending["role"]["building"], Value::Null);
+    db::query!("UPDATE concepts SET gen_status='ready' WHERE id='stop'")
+        .update()
+        .await?;
     assert_eq!(today["plan"]["start"], "placement");
     let start = post(&app, token, "topics/safety/placement", json!({})).await;
     assert_eq!(

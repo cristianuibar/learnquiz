@@ -9,7 +9,8 @@ pub async fn session(user: User) -> Result<Value> {
             WHERE t.org_id IS NOT NULL AND c.gen_status='failed'
               AND NOT EXISTS (SELECT FROM sources s WHERE s.id=c.source_id AND s.retired_at IS NOT NULL))
            + (SELECT count(*) FROM topics WHERE job_role_id IS NOT NULL AND
-                (status='failed' OR (status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes'))))"
+                (status='failed' OR (status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
+                    AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes'))))"
     ).scalar::<i64>().await?;
     Ok(json!({"id":user.id, "name":user.name, "email":user.email, "failedJobs":failed}))
 }
@@ -189,7 +190,8 @@ pub async fn jobs(filter: &str, offset: i64) -> Result<Value> {
             SELECT 'curriculum:'||t.id,'curriculum',o.name,r.name,
                 (SELECT count(*)||CASE WHEN count(*)=1 THEN ' document' ELSE ' documents' END FROM sources s
                     WHERE s.topic_id=t.id AND s.deleted_at IS NULL AND s.retired_at IS NULL),
-                CASE WHEN t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes' THEN 'failed' ELSE t.status END,
+                CASE WHEN (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')
+                    AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=t.id AND kind='curriculum') THEN 'failed' ELSE t.status END,
                 t.gen_started_at,NULL,0 FROM topics t JOIN organization o ON o.id=t.org_id JOIN job_roles r ON r.id=t.job_role_id
                 WHERE t.status IN ('failed','generating')
         ), filtered AS (
@@ -218,10 +220,7 @@ pub async fn retry(input: Value) -> Result<Value> {
                 .ok_or_else(|| error(400, "Invalid job ids"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(jobs) = roles::GENERATION
-        .get()
-        .filter(|_| !roles::generation_paused())
-    else {
+    if roles::generation_paused() {
         return Err(error(
             503,
             "Company training generation is paused until an official model path exists.",
@@ -231,18 +230,20 @@ pub async fn retry(input: Value) -> Result<Value> {
     let (mut queued, mut skipped, mut failed) = (0, 0, 0);
     for id in ids.into_iter().filter(|id| seen.insert(*id)) {
         if let Some(concept) = id.strip_prefix("concept:") {
-            if !jobs.questions_available() {
+            if roles::questions_paused() {
                 skipped += 1;
                 continue;
             }
-            let topic=db::default_connection()?.query(
+            let mut tx = db::begin().await?;
+            let topic=tx.query(
                 "UPDATE concepts c SET gen_status='pending',gen_started_at=NULL,gen_error=NULL,gen_token=NULL
                  FROM topics t WHERE c.id=$1 AND c.topic_id=t.id AND t.org_id IS NOT NULL AND c.gen_status='failed'
                    AND NOT EXISTS (SELECT FROM sources s WHERE s.id=c.source_id AND s.retired_at IS NOT NULL)
                  RETURNING c.topic_id"
             ).bind(concept).scalar::<String>().await?;
             if let Some(topic) = topic {
-                jobs.enqueue_questions(&topic);
+                crate::jobs::generation::enqueue(&mut tx, &topic, "", "items", concept).await?;
+                tx.commit().await?;
                 queued += 1;
             } else {
                 skipped += 1;

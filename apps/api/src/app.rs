@@ -8,6 +8,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
+        .with_schedule(crate::console::register)
         .with_routing(|routing, _| {
             routing
                 .web(routes::web::routes)
