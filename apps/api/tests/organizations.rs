@@ -178,6 +178,19 @@ async fn invitation_is_bound_to_the_recipient_and_disclosure_to_the_member(
         .token(&owner)
         .await
         .assert_json_path("people.0.jobRole", "Driver");
+    db::query!(r#"UPDATE "user" SET name='Ștefan' WHERE id={id}"#)
+        .update()
+        .await?;
+    app.post("/api/v1/organizations/acme/invitations")
+        .token(&owner)
+        .json(json!({"email":"zed@example.com","inviteeName":"Zed","jobRoleId":role}))
+        .await
+        .assert_status(200);
+    app.get("/api/v1/organizations/acme/people")
+        .token(&owner)
+        .await
+        .assert_json_path("people.0.name", "Ștefan")
+        .assert_json_path("people.1.name", "Zed");
     app.delete(format!("/api/v1/organizations/acme/members/{id}"))
         .token(&owner)
         .json(json!({}))

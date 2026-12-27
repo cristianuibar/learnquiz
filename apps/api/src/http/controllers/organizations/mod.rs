@@ -53,6 +53,9 @@ fn respond(result: laravel::Result<Value>) -> laravel::Result<Response> {
             } else {
                 e.to_string()
             };
+            if status.is_server_error() {
+                laravel::report(e);
+            }
             (status, json!({"error":message}))
         }
     };
@@ -64,7 +67,7 @@ fn respond(result: laravel::Result<Value>) -> laravel::Result<Response> {
 fn param(request: &Request, key: &str) -> laravel::Result<String> {
     request
         .route(key)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 100)
+        .filter(|s| !s.is_empty() && !s.contains('\0') && s.chars().count() <= 100)
         .map(str::to_owned)
         .ok_or_else(|| error(400, "Invalid identifier"))
 }

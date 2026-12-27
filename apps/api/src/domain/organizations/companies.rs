@@ -485,9 +485,11 @@ pub async fn list_roles(portal: Portal) -> Result<Value> {
     Ok(value)
 }
 
-async fn training(org: &str) -> Result<Vec<Value>> {
+async fn training(portal: &Portal, people_view: bool) -> Result<Vec<Value>> {
     let rows=db::default_connection()?.query(r#"
-        SELECT jsonb_build_object('kind','member','userId',a.user_id,'name',u.name,'email',u.email,
+        WITH people AS (
+        SELECT a.proficient_at, a.user_id, NULL::timestamptz AS invited_at,
+            jsonb_build_object('kind','member','userId',a.user_id,'name',u.name,'email',u.email,
             'jobRole',r.name,'onboardingDays',r.onboarding_days,'benchmark',floor(r.benchmark*100+0.5),
             'day',least(r.onboarding_days,1+floor(extract(epoch FROM now()-a.assigned_at)/86400)),
             'status',CASE WHEN a.proficient_at IS NOT NULL OR p.qualified THEN 'proficient' ELSE 'active' END,
@@ -502,7 +504,7 @@ async fn training(org: &str) -> Result<Vec<Value>> {
                 WHERE e.learner_id=a.user_id AND c.topic_id=t.id AND s.retired_at IS NULL
                 AND NOT e.correct AND e.confidence='sure' AND e.at<=now()
                 AND NOT EXISTS(SELECT 1 FROM attempts x WHERE x.learner_id=e.learner_id AND x.item_id=e.item_id
-                    AND x.correct AND x.at<=now() AND (x.at,x.id)>(e.at,e.id))))
+                    AND x.correct AND x.at<=now() AND (x.at,x.id)>(e.at,e.id)))) AS person
         FROM member_role_assignments a JOIN "user" u ON u.id=a.user_id
         JOIN job_roles r ON r.id=a.job_role_id AND r.org_id=a.org_id AND r.status='active'
         LEFT JOIN topics t ON t.job_role_id=r.id AND t.org_id=r.org_id AND t.status='ready'
@@ -513,28 +515,26 @@ async fn training(org: &str) -> Result<Vec<Value>> {
             FROM concepts c LEFT JOIN sources s ON s.id=c.source_id AND s.topic_id=c.topic_id
             LEFT JOIN learner_concept l ON l.concept_id=c.id AND l.learner_id=a.user_id
             WHERE c.topic_id=t.id AND s.retired_at IS NULL) p
-        WHERE a.org_id=$1 ORDER BY a.proficient_at NULLS LAST,a.user_id"#)
-        .bind(org).select_as::<(Value,)>().await?;
+        WHERE a.org_id=$1
+        UNION ALL
+        SELECT NULL,NULL,i.created_at,jsonb_build_object('kind','invite','invitationId',i.id,
+            'name',i.invitee_name,'email',i.email,'jobRole',r.name,'jobRoleId',i.job_role_id,
+            'status',CASE WHEN i.expires_at<now() THEN 'expired' ELSE 'invited' END,
+            'invitedAt',floor(extract(epoch FROM i.created_at)*1000)::bigint,
+            'expiresAt',floor(extract(epoch FROM i.expires_at)*1000)::bigint)
+        FROM invitation i LEFT JOIN job_roles r ON r.id=i.job_role_id AND r.org_id=i.organization_id
+        WHERE $2 AND i.organization_id=$1 AND i.status='pending')
+        SELECT person FROM people ORDER BY
+            CASE WHEN $3 THEN (person->>'name') COLLATE "en-x-icu" END,
+            proficient_at NULLS LAST,user_id,invited_at DESC"#)
+        .bind(&portal.org_id).bind(people_view && !portal.read_only).bind(people_view).select_as::<(Value,)>().await?;
     Ok(rows.into_iter().map(|(row,)| row).collect())
 }
 
 pub async fn people(portal: Portal) -> Result<Value> {
     let org = &portal.org_id;
     let mut value = header(&portal).await?;
-    let mut people = training(org).await?;
-    if !portal.read_only {
-        let invites=db::default_connection()?.query("SELECT jsonb_build_object('kind','invite','invitationId',i.id,
-            'name',i.invitee_name,'email',i.email,'jobRole',r.name,'jobRoleId',i.job_role_id,
-            'status',CASE WHEN i.expires_at<now() THEN 'expired' ELSE 'invited' END,
-            'invitedAt',floor(extract(epoch FROM i.created_at)*1000)::bigint,
-            'expiresAt',floor(extract(epoch FROM i.expires_at)*1000)::bigint)
-            FROM invitation i LEFT JOIN job_roles r ON r.id=i.job_role_id AND r.org_id=i.organization_id
-            WHERE i.organization_id=$1 AND i.status='pending' ORDER BY i.created_at DESC")
-            .bind(org).select_as::<(Value,)>().await?;
-        people.extend(invites.into_iter().map(|(row,)| row));
-    }
-    people.sort_by_cached_key(|row| row["name"].as_str().unwrap_or_default().to_lowercase());
-    value["people"] = Value::Array(people);
+    value["people"] = Value::Array(training(&portal, true).await?);
     value["roles"] = roles_of(org, false, false).await?;
     value["id"] = json!(org);
     value["baseUrl"] = json!(laravel::config().app.url);
@@ -544,7 +544,7 @@ pub async fn people(portal: Portal) -> Result<Value> {
 pub async fn overview(portal: Portal) -> Result<Value> {
     let org = &portal.org_id;
     let mut value = header(&portal).await?;
-    let training = training(org).await?;
+    let training = training(&portal, false).await?;
     let proficient: Vec<_> = training
         .iter()
         .filter(|p| p["status"] == "proficient")
