@@ -17,7 +17,7 @@ pub enum Channel {
 }
 
 pub struct Session {
-    id: String,
+    pub(crate) id: String,
     pub user: User,
 }
 

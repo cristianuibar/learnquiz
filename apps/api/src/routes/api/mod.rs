@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod learner;
 pub mod media;
+pub mod organizations;
 use crate::{http::controllers, openapi, preflight};
 use laravel::prelude::*;
 
@@ -11,4 +12,5 @@ pub fn routes(route: &mut Router) {
     auth::routes(route);
     learner::routes(route);
     media::routes(route);
+    organizations::routes(route);
 }

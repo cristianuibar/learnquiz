@@ -14,6 +14,9 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .api_prefix("");
         })
+        .with_errors(|errors, _| {
+            errors.respond(crate::http::controllers::organizations::request_error);
+        })
         .with_middleware(|middleware, config| {
             crate::config::validate(config);
             middleware.append(crate::http::controllers::route_errors);

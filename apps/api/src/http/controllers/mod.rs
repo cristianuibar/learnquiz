@@ -1,5 +1,6 @@
 pub mod learner;
 pub mod media;
+pub mod organizations;
 use laravel::{
     http::{Next, middleware},
     prelude::*,
