@@ -14,7 +14,7 @@ fn failure(error: Error) -> Response {
         Json(json!({"error":error.message})),
     ))
     .with_header("cache-control", "no-store");
-    response.extensions_mut().insert(LearnerError);
+    response.extensions_mut().insert(super::V1Error);
     response
 }
 
@@ -63,31 +63,3 @@ async fn dispatch(request: &Request, action: &str, param: &str) -> Result<Value>
     };
     learner::run(&actor.id, action, id, &body).await
 }
-
-#[middleware]
-pub async fn route_errors(request: Request, next: Next) -> laravel::Result<Response> {
-    let learner_path = request
-        .uri()
-        .path()
-        .strip_prefix("/api/v1/")
-        .is_some_and(|path| {
-            matches!(
-                path.split('/').next(),
-                Some("today" | "topics" | "sessions" | "items" | "units" | "concepts" | "me")
-            )
-        });
-    let response = next.run(request).await;
-    if learner_path
-        && matches!(
-            response.status(),
-            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
-        )
-        && response.extensions().get::<LearnerError>().is_none()
-    {
-        return Ok(failure(Error::missing("Not found")));
-    }
-    Ok(response)
-}
-
-#[derive(Clone)]
-struct LearnerError;
