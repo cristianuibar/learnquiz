@@ -115,6 +115,21 @@ fn drafts(batch: Value, source: Option<&str>, seen: &mut HashSet<String>) -> Vec
         .collect()
 }
 
+async fn save_progress(
+    job: &Job,
+    round: u64,
+    avoid: &HashSet<String>,
+    items: &[Draft],
+) -> Result<()> {
+    db::transaction(async |tx| {
+        job.lock(tx).await?;
+        let progress=json!({"sources":job.sources,"model":model_name("items"),"round":round,"avoid":avoid,"items":items});
+        tx.query("UPDATE generation_jobs SET drafts=$2 WHERE id=$1")
+            .bind(&job.id).bind(db::Json(progress)).update().await?;
+        Ok(())
+    }).await
+}
+
 async fn review(job: &Job, items: Vec<Draft>) -> Result<Vec<(Draft, Verdict)>> {
     if items.is_empty() {
         return Ok(vec![]);
@@ -124,18 +139,6 @@ async fn review(job: &Job, items: Vec<Draft>) -> Result<Vec<(Draft, Verdict)>> {
 {}"#,
         json!(items)
     );
-    db::transaction(async |tx| {
-        job.lock(tx).await?;
-        tx.query("UPDATE generation_jobs SET drafts=$2 WHERE id=$1")
-            .bind(&job.id)
-            .bind(db::Json(
-                json!({"sources":job.sources,"items":items,"model":model_name("items")}),
-            ))
-            .update()
-            .await?;
-        Ok(())
-    })
-    .await?;
     let mut checked = call(&job.topic, &job.user, "self_check", &prompt).await?;
     let results =
         serde_json::from_value::<Vec<Verdict>>(checked["results"].take()).unwrap_or_default();
@@ -181,16 +184,26 @@ pub async fn run(job: &Job) -> Result<()> {
         .into_iter()
         .map(|(stem,)| stem.trim().to_lowercase())
         .collect();
-    let mut checkpoint = db
+    let checkpoint = db
         .query("SELECT drafts FROM generation_jobs WHERE id=$1 AND claim=$2 AND drafts IS NOT NULL")
         .bind(&job.id)
         .bind(&job.claim)
         .scalar::<Value>()
         .await?
         .filter(|v| v["sources"] == json!(job.sources) && v["model"] == json!(model_name("items")));
+    let start = checkpoint
+        .as_ref()
+        .and_then(|v| v["round"].as_u64())
+        .unwrap_or_default();
+    if let Some(avoid) = checkpoint.as_ref().and_then(|v| v["avoid"].as_array()) {
+        seen.extend(avoid.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
+    let mut pending =
+        checkpoint.filter(|v| v["items"].as_array().is_some_and(|items| !items.is_empty()));
     let mut kept = Vec::new();
     let grounding = context["document"].as_str().or(context["quote"].as_str());
-    for index in 0..if company { 3 } else { 2 } {
+    let rounds = if company { 3 } else { 2 };
+    for index in start..rounds {
         if kept.len() >= want {
             break;
         }
@@ -205,21 +218,24 @@ Avoid these stems: {}"#,
         );
         db::transaction(async |tx| job.lock(tx).await).await?;
         let round = async {
-            let batch = match checkpoint.take() {
+            let batch = match pending.take() {
                 Some(batch) => batch,
-                None => match call(&job.topic, &job.user, "items", &prompt).await {
-                    Err(e) if index > 0 && e.status() == 429 => return Err(laravel::abort(422)),
-                    result => result?,
-                },
+                None => call(&job.topic, &job.user, "items", &prompt).await?,
             };
-            review(job, drafts(batch, grounding, &mut seen)).await
+            let avoid = seen.clone();
+            let items = drafts(batch, grounding, &mut seen);
+            if !items.is_empty() {
+                save_progress(job, index, &avoid, &items).await?;
+            }
+            review(job, items).await
         }
         .await;
         match round {
             Ok(items) => {
-                db.query("UPDATE generation_jobs SET drafts=NULL WHERE id=$1 AND claim=$2 AND drafts IS NOT NULL")
-                    .bind(&job.id).bind(&job.claim).update().await?;
                 kept.extend(items);
+                if kept.is_empty() && index + 1 < rounds {
+                    save_progress(job, index + 1, &seen, &[]).await?;
+                }
             }
             Err(error)
                 if !kept.is_empty() && matches!(error.status().as_u16(), 422 | 429 | 502 | 503) =>
@@ -230,6 +246,11 @@ Avoid these stems: {}"#,
         }
     }
     if kept.is_empty() && want > 0 {
+        db.query("UPDATE generation_jobs SET drafts=NULL WHERE id=$1 AND claim=$2")
+            .bind(&job.id)
+            .bind(&job.claim)
+            .update()
+            .await?;
         return Err(laravel::abort_with(
             422,
             "Could not generate items for this concept",

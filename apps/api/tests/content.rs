@@ -130,3 +130,35 @@ async fn personal_path_survives_invalid_output_and_rejects_capped_creation() -> 
         Ok(())
     }).await
 }
+
+#[laravel::test]
+async fn throttled_later_round_resumes_without_reusing_rejected_drafts() -> laravel::Result<()> {
+    let draft = |stem: &str| {
+        json!({"format":"cloze","stem":stem,"options":[],"accepted_answers":["brakes"],
+        "model_answer":"brakes","explanation":"Check brakes.","difficulty":2,"source_quote":"check brakes.",
+        "grounded":true,"bloom":"remember"})
+    };
+    let server = common::ModelServer::new(vec![
+        curriculum(),
+        json!({"items":[draft("Rejected ____.")]}),
+        json!({"results":[{"index":0,"keep":false,"reasons":["Ambiguous"]}]}),
+        json!(429),
+        json!(429),
+        json!({"items":[draft("Rejected ____."),draft("Check ____.")]}),
+        json!({"results":[{"index":0,"keep":true,"reasons":[]}]}),
+        json!({"items":[]}),
+    ]);
+    let app = app::testing::create_with_env(&server.env());
+    app.scope(async || {
+        build(&app,false).await?;
+        db::query!("UPDATE generation_jobs SET available_at=now()+interval '1 day' WHERE target IN (SELECT id FROM concepts WHERE name='Ignition')").update().await?;
+        for _ in 0..2 {
+            assert!(run_one().await?);
+            assert!(!run_one().await?);
+            db::query!("UPDATE generation_jobs SET available_at=now() WHERE target IN (SELECT id FROM concepts WHERE name='Inspect')").update().await?;
+        }
+        assert!(run_one().await?);
+        assert_eq!(db::query!("SELECT payload_json->>'stem' FROM items WHERE status='active'").select_as::<(String,)>().await?,vec![("Check ____.".into(),)]);
+        Ok(())
+    }).await
+}
