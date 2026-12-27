@@ -6,7 +6,6 @@ use std::{
     io::Read,
     path::Path,
     process::{Command, Stdio},
-    sync::OnceLock,
 };
 
 const BUSY: &str = "The curriculum is generating. Try again when it finishes.";
@@ -15,14 +14,6 @@ const PAUSED: &str = "Documents behind built training cannot be replaced or reti
 const REPLACE_PAUSED: &str = "Replacing documents is paused for now because new questions cannot be generated. Existing training still works.";
 const RETIRE_PAUSED: &str = "Retiring this document is paused for now because new questions cannot be generated for the concepts other documents also cover. Existing training still works.";
 const TOO_LONG: &str = "Documents are limited to 60,000 characters";
-
-pub trait Generation: Send + Sync {
-    fn questions_available(&self) -> bool;
-    fn enqueue_curriculum(&self, topic: &str, owner: &str, claim: &str) -> Result<()>;
-    fn enqueue_questions(&self, topic: &str);
-}
-
-pub static GENERATION: OnceLock<&'static dyn Generation> = OnceLock::new();
 
 #[derive(Clone, laravel::config::Section)]
 struct Company {
@@ -35,18 +26,7 @@ pub fn generation_paused() -> bool {
 }
 
 pub fn questions_paused() -> bool {
-    generation_paused()
-        || GENERATION
-            .get()
-            .is_none_or(|jobs| !jobs.questions_available())
-}
-
-fn enqueue_questions(topic: &str) {
-    if !questions_paused()
-        && let Some(jobs) = GENERATION.get()
-    {
-        jobs.enqueue_questions(topic);
-    }
+    generation_paused() || !crate::jobs::generation::questions_available()
 }
 
 pub trait DocumentStorage: Sync {
@@ -69,6 +49,7 @@ pub async fn detail(org: &str, role: &str, read_only: bool) -> Result<Value> {
     let db = db::default_connection()?;
     if !read_only {
         db.query("UPDATE topics SET status='failed' WHERE org_id=$1 AND job_role_id=$2
+            AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
             AND status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')")
             .bind(org)
             .bind(role)
@@ -185,7 +166,7 @@ async fn build(access: Option<&Portal>, id: &str) -> Result<Value> {
             "Company training generation is paused until an official model path exists.",
         ));
     }
-    let (jobs, topic, owner, claim) = db::transaction(async |tx| {
+    let topic = db::transaction(async |tx| {
         let (topic, owner) = if let Some(portal) = access {
             let (topic, _) = lock_topic(tx, portal, id).await?;
             (topic, portal.user.id.clone())
@@ -193,14 +174,17 @@ async fn build(access: Option<&Portal>, id: &str) -> Result<Value> {
             tx.query("SELECT t.id,m.user_id FROM topics t JOIN job_roles r ON r.org_id=t.org_id AND r.id=t.job_role_id
                 JOIN member m ON m.organization_id=t.org_id AND 'owner'=ANY(string_to_array(m.role,','))
                 WHERE t.id=$1 AND r.status='active' AND (t.status='failed' OR
-                    (t.status='generating' AND (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')))
+                    (t.status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=t.id AND kind='curriculum')
+                    AND (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')))
                 ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE OF m,r,t")
                 .bind(id)
                 .select_one_as()
                 .await?
                 .ok_or_else(|| error(404, "Role topic not found"))?
         };
-        let jobs = GENERATION.get().ok_or_else(|| error(503, "Building role training is paused for now. Your documents are kept, and existing training still works."))?;
+        if !crate::domain::generation::available("curriculum") {
+            return Err(error(503, "Building role training is paused for now. Your documents are kept, and existing training still works."));
+        }
         let usable = tx
             .query("SELECT bool_and(trim(body_text)<>'') FROM sources WHERE topic_id=$1 AND status<>'failed' AND retired_at IS NULL AND deleted_at IS NULL")
             .bind(&topic)
@@ -212,26 +196,19 @@ async fn build(access: Option<&Portal>, id: &str) -> Result<Value> {
                 "Add documents with extracted text before building the curriculum.",
             ));
         }
-        let claim = tx
+        crate::domain::generation::check_caps(tx, &topic, &owner).await?;
+        tx
             .query("UPDATE topics SET status='generating',gen_started_at=now() WHERE id=$1
-            AND (status IN ('draft','failed') OR (status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')))
-            RETURNING gen_started_at::text")
+            AND (status IN ('draft','failed') OR (status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
+                AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')))
+            RETURNING id")
             .bind(&topic)
             .scalar::<String>()
             .await?
             .ok_or_else(|| error(409, STARTED))?;
-        Ok((jobs, topic, owner, claim))
-    })
-    .await?;
-    if let Err(failure) = jobs.enqueue_curriculum(&topic, &owner, &claim) {
-        db::default_connection()?
-            .query("UPDATE topics SET status='failed' WHERE id=$1 AND status='generating' AND gen_started_at=$2::text::timestamptz")
-            .bind(&topic)
-            .bind(claim)
-            .update()
-            .await?;
-        return Err(failure);
-    }
+        crate::jobs::generation::enqueue(tx,&topic,&owner,"curriculum",&topic).await?;
+        Ok(topic)
+    }).await?;
     Ok(json!({"topicId":topic}))
 }
 
@@ -345,7 +322,7 @@ async fn changeable(
     Ok(())
 }
 
-pub(super) fn source_quote(quote: Option<&str>, text: &str) -> Option<String> {
+pub(crate) fn source_quote(quote: Option<&str>, text: &str) -> Option<String> {
     fn normalize(text: &str) -> (String, Vec<usize>) {
         let mut normalized = String::new();
         let mut positions = Vec::new();
@@ -383,6 +360,10 @@ async fn requeue(
     source: &str,
     quote: Option<String>,
 ) -> Result<()> {
+    tx.query("DELETE FROM generation_jobs WHERE target=$1 AND kind IN ('items','diagram')")
+        .bind(concept)
+        .delete()
+        .await?;
     tx.query("UPDATE concepts SET source_id=$2,source_quote=$3,misconceptions_json='[]',gen_status='pending',
         gen_started_at=NULL, gen_token=NULL, gen_error=NULL WHERE id=$1")
         .bind(concept)
@@ -531,6 +512,9 @@ pub async fn upload(
                 requeue(tx, &concept, &id, source_quote(quote.as_deref(), &doc.text)).await?;
             }
         }
+        if replaces.is_some() {
+            crate::jobs::generation::enqueue_pending(tx, &topic).await?;
+        }
         Ok((topic, version))
     })
     .await;
@@ -541,9 +525,7 @@ pub async fn upload(
             return Err(failure);
         }
     };
-    if replaces.is_some() {
-        enqueue_questions(&topic)
-    }
+
     Ok(
         json!({"sourceId":id,"topicId":topic,"r2Key":key,"chars":chars,"version":version,"status":status}),
     )
@@ -564,7 +546,7 @@ pub async fn document(
     action: Operation,
 ) -> Result<Value> {
     let mut removed = None;
-    let mut queued = None;
+
     let value=db::transaction(async |tx| {
         let (topic,state)=lock_topic(tx,access,role).await?;
         if action==Operation::Retire && state=="generating" {return Err(error(409,BUSY))}
@@ -606,12 +588,10 @@ pub async fn document(
         retire_items(tx,&topic,id,None).await?;
         tx.query("UPDATE concepts SET gen_status='failed',gen_error='The document behind this concept was retired',
             gen_started_at=NULL,gen_token=NULL WHERE topic_id=$1 AND source_id=$2").bind(&topic).bind(id).update().await?;
-        if !also_in.is_empty(){queued=Some(topic)}
+        if !also_in.is_empty(){crate::jobs::generation::enqueue_pending(tx,&topic).await?}
         Ok(json!({"ok":true}))
     }).await?;
     cleanup(storage, &access.org_id, role, id, removed.as_deref()).await;
-    if let Some(topic) = queued {
-        enqueue_questions(&topic)
-    }
+
     Ok(value)
 }

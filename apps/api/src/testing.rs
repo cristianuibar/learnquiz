@@ -1,4 +1,8 @@
 pub fn create() -> laravel::Application {
+    create_with_env(&[])
+}
+
+pub fn create_with_env(vars: &[(&str, &str)]) -> laravel::Application {
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env(
@@ -16,7 +20,16 @@ pub fn create() -> laravel::Application {
             ("SESSION_DRIVER", "memory"),
             ("CACHE_STORE", "memory"),
             ("INERTIA_SSR", "false"),
+            ("COMPANY_GENERATION_ENABLED", "false"),
+            ("LLM_PROFILE", ""),
+            ("LLM_MODEL", ""),
+            ("JOB_MODELS", ""),
+            ("LLM_DAILY_TOKENS", ""),
+            ("LLM_DAILY_USD", ""),
+            ("LLM_CALLS_PER_MINUTE", ""),
+            ("LLM_PRICES", ""),
         ])
+        .with_envs(vars.iter().copied())
         .refresh_database()
         .create()
 }

@@ -308,6 +308,10 @@ async fn move_guest_data(
         "UPDATE attempts SET learner_id = $1 WHERE learner_id = $2",
         "UPDATE placements SET learner_id = $1 WHERE learner_id = $2",
         "UPDATE sessions SET learner_id = $1 WHERE learner_id = $2",
+        "UPDATE concepts SET gen_status='ready',gen_token=NULL,gen_started_at=NULL
+            WHERE gen_token IN (SELECT claim FROM generation_jobs WHERE user_id=$2 AND kind='items')
+            AND topic_id IN (SELECT id FROM topics WHERE learner_id=$1)",
+        "UPDATE generation_jobs SET user_id=$1,claim=NULL,available_at=now() WHERE user_id=$2",
         "UPDATE model_calls SET learner_id = $1 WHERE learner_id = $2",
         "UPDATE item_flags SET user_id = $1 WHERE user_id = $2",
     ] {

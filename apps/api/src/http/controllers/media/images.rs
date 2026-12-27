@@ -107,7 +107,11 @@ pub async fn diagram(request: Request) -> laravel::Result<Response> {
             json_body(&request)?;
             let user = Channel::Mobile.require(&request).await?.user;
             let id = path(&request, "conceptId")?;
-            Ok(json!(images::concept(&user, id).await?.diagram(id)))
+            let diagram = images::concept(&user, id).await?.diagram(id);
+            if matches!(diagram, Diagram::Unavailable) {
+                crate::jobs::generation::diagram::request(&user.id, id).await?;
+            }
+            Ok(json!(diagram))
         }
         .await,
     )

@@ -181,9 +181,15 @@ pub(super) async fn today(db: &mut Transaction<'_>, user: &str) -> Result<Value>
             WHERE c.topic_id=$2 AND NOT EXISTS(SELECT FROM sources WHERE id=c.source_id AND retired_at IS NOT NULL)",
     )
     .bind(user).bind(id).select_one_as::<(Option<f64>,i64,i64,bool,bool)>().await?.ok_or_else(Error::internal)?;
+        let paused = (queued || failed || t["status"] == "failed")
+            && crate::domain::organizations::roles::questions_paused();
+        let building = queued && !paused;
         role = json!({"name":r["name"],"company":r["company"],"topicTitle":t["title"],"preparing":!ready&&t["status"]!="failed",
             "mastery":if played{mastery}else{None},"benchmark":r["benchmark"],"day":r["day"],"days":r["days"],
-            "building":queued.then(||json!({"ready":built,"total":total})),"failed":t["status"]=="failed"||failed&&!queued});
+            "building":building.then(||json!({"ready":built,"total":total})),"failed":t["status"]=="failed"||failed&&!building});
+        if paused {
+            role["paused"] = json!(true);
+        }
     }
     if !ready {
         return Ok(json!({"topic":null,"role":role,"plan":null}));

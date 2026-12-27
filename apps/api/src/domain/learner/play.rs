@@ -131,7 +131,7 @@ pub(super) async fn run(
         ended,
     };
     match action {
-        "prepare" => Ok(json!({"ok":true})),
+        "prepare" => session.prepare(db).await,
         "answer" => session.answer(db, body).await,
         "end" => {
             session.finish(db, false).await?;
@@ -170,6 +170,47 @@ pub(super) async fn run(
 }
 
 impl Run<'_> {
+    async fn prepare(&self, db: &mut Transaction<'_>) -> Result<Value> {
+        if !self.topic["job_role_id"].is_null()
+            || self.topic["status"] != "ready"
+            || !crate::jobs::generation::questions_available()
+        {
+            return Ok(json!({"ok":true}));
+        }
+        let candidates = if self.kind == "placement" && !self.ended {
+            db.query(r#"SELECT c.id FROM concepts c JOIN units u ON u.id=c.unit_id AND u.topic_id=c.topic_id
+                WHERE c.topic_id=$1 AND u."order"<2
+                AND NOT EXISTS (SELECT FROM sources WHERE id=c.source_id AND retired_at IS NOT NULL)
+                ORDER BY u."order",c."order",c.id LIMIT 5"#)
+                .bind(&self.topic_id).select_as::<String>().await?
+        } else {
+            frontier(db, self.user, &self.topic_id)
+                .await?
+                .iter()
+                .take(8)
+                .filter_map(|c| c["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let reserved = if self.kind == "session" {
+            self.ids.as_slice()
+        } else {
+            &[]
+        };
+        let needed = db.query(
+            "SELECT c.id FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY AS c(id,position)
+             LEFT JOIN items i ON i.concept_id=c.id AND i.topic_id=$2 AND i.status='active'
+             AND NOT EXISTS (SELECT FROM item_flags WHERE user_id=$3 AND item_id=i.id AND resolved_at IS NULL)
+             LEFT JOIN learner_item l ON l.item_id=i.id AND l.learner_id=$3
+             GROUP BY c.id,c.position HAVING count(i.id)<6 OR bool_and(l.item_id IS NOT NULL OR $4::jsonb ? i.id)
+             ORDER BY c.position")
+            .bind(json!(candidates).to_string()).bind(&self.topic_id).bind(self.user)
+            .bind(json!(reserved).to_string()).select_as::<String>().await?;
+        for id in needed {
+            crate::jobs::generation::enqueue(db, &self.topic_id, self.user, "items", &id).await?;
+        }
+        Ok(json!({"ok":true}))
+    }
+
     fn position(&self) -> usize {
         self.plan["position"].as_u64().unwrap_or_default() as usize
     }

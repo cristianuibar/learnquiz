@@ -59,7 +59,7 @@ pub async fn preferences(request: Request) -> laravel::Result<Response> {
     respond(async { push::save(&account(&request).await?, body(&request, &["days"])?).await }.await)
 }
 
-#[utoipa::path(put,path="/api/v1/push/expo", request_body=ExpoRegistration, responses((status=200,description="Device subscribed"),(status=400),(status=401),(status=403),(status=409,description="Credential already released")))]
+#[utoipa::path(put,path="/api/v1/push/expo", operation_id="register_expo", request_body=ExpoRegistration, responses((status=200,description="Device subscribed"),(status=400),(status=401),(status=403),(status=409,description="Credential already released")))]
 pub async fn register(request: Request) -> laravel::Result<Response> {
     respond(
         async {
