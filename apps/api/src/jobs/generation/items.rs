@@ -124,7 +124,18 @@ async fn review(job: &Job, items: Vec<Draft>) -> Result<Vec<(Draft, Verdict)>> {
 {}"#,
         json!(items)
     );
-    db::transaction(async |tx| job.lock(tx).await).await?;
+    db::transaction(async |tx| {
+        job.lock(tx).await?;
+        tx.query("UPDATE generation_jobs SET drafts=$2 WHERE id=$1")
+            .bind(&job.id)
+            .bind(db::Json(
+                json!({"sources":job.sources,"items":items,"model":model_name("items")}),
+            ))
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
     let mut checked = call(&job.topic, &job.user, "self_check", &prompt).await?;
     let results =
         serde_json::from_value::<Vec<Verdict>>(checked["results"].take()).unwrap_or_default();
@@ -170,9 +181,16 @@ pub async fn run(job: &Job) -> Result<()> {
         .into_iter()
         .map(|(stem,)| stem.trim().to_lowercase())
         .collect();
+    let mut checkpoint = db
+        .query("SELECT drafts FROM generation_jobs WHERE id=$1 AND claim=$2 AND drafts IS NOT NULL")
+        .bind(&job.id)
+        .bind(&job.claim)
+        .scalar::<Value>()
+        .await?
+        .filter(|v| v["sources"] == json!(job.sources) && v["model"] == json!(model_name("items")));
     let mut kept = Vec::new();
     let grounding = context["document"].as_str().or(context["quote"].as_str());
-    for _ in 0..if company { 3 } else { 2 } {
+    for index in 0..if company { 3 } else { 2 } {
         if kept.len() >= want {
             break;
         }
@@ -187,12 +205,22 @@ Avoid these stems: {}"#,
         );
         db::transaction(async |tx| job.lock(tx).await).await?;
         let round = async {
-            let batch = call(&job.topic, &job.user, "items", &prompt).await?;
+            let batch = match checkpoint.take() {
+                Some(batch) => batch,
+                None => match call(&job.topic, &job.user, "items", &prompt).await {
+                    Err(e) if index > 0 && e.status() == 429 => return Err(laravel::abort(422)),
+                    result => result?,
+                },
+            };
             review(job, drafts(batch, grounding, &mut seen)).await
         }
         .await;
         match round {
-            Ok(items) => kept.extend(items),
+            Ok(items) => {
+                db.query("UPDATE generation_jobs SET drafts=NULL WHERE id=$1 AND claim=$2 AND drafts IS NOT NULL")
+                    .bind(&job.id).bind(&job.claim).update().await?;
+                kept.extend(items);
+            }
             Err(error)
                 if !kept.is_empty() && matches!(error.status().as_u16(), 422 | 429 | 502 | 503) =>
             {

@@ -62,6 +62,15 @@ async fn role_build_publishes_only_grounded_reviewed_questions() -> laravel::Res
     ]);
     let app = app::testing::create_with_env(&server.env());
     app.scope(async || {
+        db::default_connection()?.query("
+            CREATE FUNCTION simulate_slow_calls() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    UPDATE generation_jobs SET available_at=available_at-interval '6 minutes' WHERE claim IS NOT NULL;
+                    RETURN NEW;
+                END $$;
+            CREATE TRIGGER slow_round AFTER UPDATE ON model_calls
+                FOR EACH ROW WHEN (NEW.purpose IN ('items','self_check') AND NEW.ok) EXECUTE FUNCTION simulate_slow_calls();
+        ").unprepared().await?;
         build(&app,false).await?;
         assert_eq!(db::query!("SELECT count(*) FROM concept_edges").scalar::<i64>().await?,Some(1));
         assert!(run_one().await?);

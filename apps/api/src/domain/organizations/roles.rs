@@ -49,6 +49,7 @@ pub async fn detail(org: &str, role: &str, read_only: bool) -> Result<Value> {
     let db = db::default_connection()?;
     if !read_only {
         db.query("UPDATE topics SET status='failed' WHERE org_id=$1 AND job_role_id=$2
+            AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
             AND status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')")
             .bind(org)
             .bind(role)
@@ -173,7 +174,8 @@ async fn build(access: Option<&Portal>, id: &str) -> Result<Value> {
             tx.query("SELECT t.id,m.user_id FROM topics t JOIN job_roles r ON r.org_id=t.org_id AND r.id=t.job_role_id
                 JOIN member m ON m.organization_id=t.org_id AND 'owner'=ANY(string_to_array(m.role,','))
                 WHERE t.id=$1 AND r.status='active' AND (t.status='failed' OR
-                    (t.status='generating' AND (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')))
+                    (t.status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=t.id AND kind='curriculum')
+                    AND (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')))
                 ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE OF m,r,t")
                 .bind(id)
                 .select_one_as()
@@ -197,7 +199,8 @@ async fn build(access: Option<&Portal>, id: &str) -> Result<Value> {
         crate::domain::generation::check_caps(tx, &topic, &owner).await?;
         tx
             .query("UPDATE topics SET status='generating',gen_started_at=now() WHERE id=$1
-            AND (status IN ('draft','failed') OR (status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')))
+            AND (status IN ('draft','failed') OR (status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
+                AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes')))
             RETURNING id")
             .bind(&topic)
             .scalar::<String>()

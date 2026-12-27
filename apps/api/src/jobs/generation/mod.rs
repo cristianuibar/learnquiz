@@ -95,6 +95,8 @@ impl Job {
                 return Err(laravel::abort(409));
             }
         }
+        tx.query("UPDATE generation_jobs SET available_at=clock_timestamp()+interval '10 minutes' WHERE id=$1")
+            .bind(&self.id).update().await?;
         if self.versions(tx).await? != self.sources {
             return Err(laravel::abort(409));
         }
@@ -119,7 +121,7 @@ impl Job {
     }
 
     async fn fail(&self, tx: &mut Transaction<'_>, status: u16) -> Result<()> {
-        let capped = status == 429 && self.kind == "items";
+        let capped = status == 429;
         let retry =
             capped || (status >= 500 && self.attempts < 3) || (status == 422 && self.attempts == 1);
         let held = tx

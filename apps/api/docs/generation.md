@@ -1,8 +1,8 @@
 # Generation and scheduled work
 
-Run the API migrations before starting the scheduler. Invoke the API binary with `schedule:run` once per minute using the same database, model and media settings as the API. It releases abandoned work, drains up to eight jobs and expires old push revocations each minute. Learning pushes run every 15 minutes. A scheduler can overlap another run. PostgreSQL locks due rows with `SKIP LOCKED` and grants a ten-minute lease per attempt.
+Run the API migrations before starting the scheduler. Invoke the API binary with `schedule:run` once per minute using the same database, model and media settings as the API. It releases abandoned work, drains up to eight jobs and expires old push revocations each minute. Learning pushes run every 15 minutes. A scheduler can overlap another run. PostgreSQL locks due rows with `SKIP LOCKED` and renews the ten-minute lease before each model call.
 
-The API queues work in the transaction that changes the topic or document. Providers run after commit. Publication checks the lease, current target and source versions, then commits the generated content and removes the job together. A lost response can incur a second provider charge on retry. Every dispatch reserves usage first. Transient errors have up to three attempts with a minute between attempts. A learner or company daily cap defers question generation to UTC midnight.
+The API queues work in the transaction that changes the topic or document. Providers run after commit. Publication checks the lease, current target and source versions, then commits the generated content and removes the job together. A lost response can incur a second provider charge on retry. Every dispatch reserves usage first. Transient errors have up to three attempts with a minute between attempts. A learner or company daily cap defers work to UTC midnight. Rate-limited work resumes after one minute. Saved drafts can resume at self-check while the model and source versions still match.
 
 ## Settings
 

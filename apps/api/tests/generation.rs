@@ -66,3 +66,68 @@ async fn changed_source_during_self_check_prevents_publication() -> laravel::Res
         Ok(())
     }).await
 }
+
+#[laravel::test]
+async fn rate_limited_jobs_resume_at_the_next_unpaid_step() -> laravel::Result<()> {
+    let draft = |n: i32| {
+        json!({"format":"cloze","stem":format!("Question {n} ____."),"options":[],"accepted_answers":["three"],
+        "model_answer":"three","explanation":"Three sides.","difficulty":2,"source_quote":null,
+        "grounded":false,"bloom":"remember"})
+    };
+    let server = common::ModelServer::new(vec![
+        json!({"units":[]}),
+        json!({"items":[draft(1),draft(2),draft(3)]}),
+        json!({"results":[{"index":0,"keep":true,"reasons":[]},{"index":1,"keep":true,"reasons":[]},{"index":2,"keep":true,"reasons":[]}]}),
+    ]);
+    let mut vars = server.env();
+    vars.push(("LLM_CALLS_PER_MINUTE", "1"));
+    let app = app::testing::create_with_env(&vars);
+    app.scope(async || {
+        db::default_connection()?
+            .query(
+                r#"
+            INSERT INTO "user"(id,name,email) VALUES ('owner','Owner','owner@example.org');
+            INSERT INTO model_calls(purpose,model,latency_ms,ok) VALUES ('plan','test',1,true);
+        "#,
+            )
+            .unprepared()
+            .await?;
+        app::jobs::generation::create_topic("owner", "Shapes", None, None).await?;
+        assert!(run_one().await?);
+        assert!(server.requests().is_empty());
+        assert_eq!(
+            db::query!("SELECT status FROM topics")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("generating")
+        );
+        for purpose in ["curriculum", "items", "self_check"] {
+            db::query!("UPDATE model_calls SET created_at=now()-interval '2 minutes'")
+                .update()
+                .await?;
+            db::query!("UPDATE generation_jobs SET available_at=now()-interval '2 minutes'")
+                .update()
+                .await?;
+            assert!(run_one().await?);
+            assert_eq!(
+                db::query!(
+                    "SELECT purpose FROM model_calls WHERE created_at>=now()-interval '1 minute'"
+                )
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+                Some(purpose)
+            );
+        }
+        assert_eq!(server.requests().len(), 3);
+        assert_eq!(
+            db::query!("SELECT count(*) FROM items WHERE status='active'")
+                .scalar::<i64>()
+                .await?,
+            Some(3)
+        );
+        Ok(())
+    })
+    .await
+}

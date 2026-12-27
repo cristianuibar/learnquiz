@@ -9,6 +9,7 @@ CREATE TABLE generation_jobs (
     target text NOT NULL,
     build_started_at timestamptz,
     claim text,
+    drafts jsonb,
     attempts integer NOT NULL DEFAULT 0,
     available_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE(kind,target)

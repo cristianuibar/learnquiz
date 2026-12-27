@@ -9,7 +9,8 @@ pub async fn session(user: User) -> Result<Value> {
             WHERE t.org_id IS NOT NULL AND c.gen_status='failed'
               AND NOT EXISTS (SELECT FROM sources s WHERE s.id=c.source_id AND s.retired_at IS NOT NULL))
            + (SELECT count(*) FROM topics WHERE job_role_id IS NOT NULL AND
-                (status='failed' OR (status='generating' AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes'))))"
+                (status='failed' OR (status='generating' AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=topics.id AND kind='curriculum')
+                    AND (gen_started_at IS NULL OR gen_started_at<now()-interval '10 minutes'))))"
     ).scalar::<i64>().await?;
     Ok(json!({"id":user.id, "name":user.name, "email":user.email, "failedJobs":failed}))
 }
@@ -189,7 +190,8 @@ pub async fn jobs(filter: &str, offset: i64) -> Result<Value> {
             SELECT 'curriculum:'||t.id,'curriculum',o.name,r.name,
                 (SELECT count(*)||CASE WHEN count(*)=1 THEN ' document' ELSE ' documents' END FROM sources s
                     WHERE s.topic_id=t.id AND s.deleted_at IS NULL AND s.retired_at IS NULL),
-                CASE WHEN t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes' THEN 'failed' ELSE t.status END,
+                CASE WHEN (t.gen_started_at IS NULL OR t.gen_started_at<now()-interval '10 minutes')
+                    AND NOT EXISTS(SELECT FROM generation_jobs WHERE topic_id=t.id AND kind='curriculum') THEN 'failed' ELSE t.status END,
                 t.gen_started_at,NULL,0 FROM topics t JOIN organization o ON o.id=t.org_id JOIN job_roles r ON r.id=t.job_role_id
                 WHERE t.status IN ('failed','generating')
         ), filtered AS (
