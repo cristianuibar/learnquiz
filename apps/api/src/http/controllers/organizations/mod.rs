@@ -128,7 +128,7 @@ async fn portal(request: &Request, write: bool) -> laravel::Result<Portal> {
     organizations::portal(account(request).await?, &param(request, "orgId")?, write).await
 }
 
-#[utoipa::path(get,path="/api/v1/session",responses((status=200,body=Object),(status=401)))]
+#[utoipa::path(get,path="/api/v1/session",operation_id="organization_session",responses((status=200,body=Object),(status=401)))]
 pub async fn session(request: Request) -> laravel::Result<Response> {
     respond(async { organizations::session(viewer(&request, false).await?).await }.await)
 }

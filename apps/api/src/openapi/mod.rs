@@ -9,6 +9,7 @@ struct Docs;
 pub async fn document() -> Json<utoipa::openapi::OpenApi> {
     let mut doc = Docs::openapi();
     doc.merge(auth::Docs::openapi());
+    doc.merge(crate::routes::api::learner::Docs::openapi());
     doc.merge(crate::routes::api::organizations::docs());
     Json(doc)
 }
