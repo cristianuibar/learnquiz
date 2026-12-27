@@ -1,0 +1,68 @@
+mod common;
+
+use app::jobs::generation::{enqueue, run_one};
+use laravel::{db, testing::prelude::*};
+use serde_json::json;
+
+#[laravel::test]
+async fn scheduler_recovers_abandoned_claims_and_bounds_retries() -> laravel::Result<()> {
+    let server = common::ModelServer::new(vec![json!(null), json!(null)]);
+    let app = app::testing::create_with_env(&server.env());
+    app.scope(async || {
+        db::default_connection()?.query(r#"
+            INSERT INTO "user"(id,name,email) VALUES ('owner','Owner','owner@example.org');
+            INSERT INTO topics(id,title,learner_id,status) VALUES ('math','Math','owner','ready');
+            INSERT INTO units(id,topic_id,"order",name) VALUES ('intro','math',0,'Intro');
+            INSERT INTO concepts(id,topic_id,unit_id,"order",name,summary,gen_status,gen_token,gen_started_at)
+            VALUES ('sides','math','intro',0,'Sides','Three sides','generating','old',now()-interval '11 minutes');
+        "#).unprepared().await?;
+        db::transaction(async |tx| enqueue(tx,"math","owner","items","sides").await).await?;
+        db::query!("UPDATE generation_jobs SET claim='old',attempts=1,available_at=now()-interval '1 minute'").update().await?;
+        app.command("schedule:run").await.assert_successful();
+        assert_eq!(server.requests().len(),1);
+        assert!(!run_one().await?);
+        db::query!("UPDATE generation_jobs SET available_at=now()-interval '1 minute'").update().await?;
+        assert!(run_one().await?);
+        assert_eq!(server.requests().len(),2);
+        assert_eq!(db::query!("SELECT count(*) FROM generation_jobs").scalar::<i64>().await?,Some(0));
+        assert_eq!(db::query!("SELECT gen_status FROM concepts WHERE gen_token IS NULL").scalar::<String>().await?.as_deref(),Some("ready"));
+        Ok(())
+    }).await
+}
+
+#[laravel::test]
+async fn changed_source_during_self_check_prevents_publication() -> laravel::Result<()> {
+    let draft = |n: i32| {
+        json!({"format":"cloze","stem":format!("Question {n} ____."),"options":[],"accepted_answers":["three"],
+        "model_answer":"three","explanation":"Three sides.","difficulty":2,"source_quote":"Three sides.",
+        "grounded":true,"bloom":"remember"})
+    };
+    let server = common::ModelServer::new(vec![
+        json!({"items":[draft(1),draft(2),draft(3)]}),
+        json!({"results":[{"index":0,"keep":true,"reasons":[]},{"index":1,"keep":true,"reasons":[]},{"index":2,"keep":true,"reasons":[]}]}),
+    ]);
+    let app = app::testing::create_with_env(&server.env());
+    app.scope(async || {
+        db::default_connection()?.query(r#"
+            INSERT INTO "user"(id,name,email) VALUES ('owner','Owner','owner@example.org');
+            INSERT INTO topics(id,title,learner_id,status) VALUES ('math','Math','owner','ready');
+            INSERT INTO sources(id,topic_id,kind,title,body_text) VALUES ('doc','math','text','Shapes','Three sides.');
+            INSERT INTO units(id,topic_id,"order",name) VALUES ('intro','math',0,'Intro');
+            INSERT INTO concepts(id,topic_id,unit_id,"order",name,summary,source_id,source_quote)
+            VALUES ('sides','math','intro',0,'Sides','Three sides','doc','Three sides.');
+            CREATE FUNCTION change_version() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    UPDATE sources SET version=2 WHERE id='doc';
+                    RETURN NEW;
+                END $$;
+            CREATE TRIGGER replace_during_check AFTER UPDATE ON model_calls
+                FOR EACH ROW WHEN (NEW.purpose='self_check' AND NEW.ok) EXECUTE FUNCTION change_version();
+        "#).unprepared().await?;
+        db::transaction(async |tx| enqueue(tx,"math","owner","items","sides").await).await?;
+        assert!(run_one().await?);
+        assert_eq!(server.requests().len(),2);
+        assert_eq!(db::query!("SELECT version FROM sources").scalar::<i32>().await?,Some(2));
+        assert_eq!(db::query!("SELECT count(*) FROM items").scalar::<i64>().await?,Some(0));
+        Ok(())
+    }).await
+}

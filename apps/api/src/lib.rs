@@ -4,7 +4,7 @@ pub mod config;
 mod console;
 pub mod domain;
 pub mod http;
-mod jobs;
+pub mod jobs;
 pub mod models;
 pub mod openapi;
 mod preflight;

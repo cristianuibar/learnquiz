@@ -11,7 +11,7 @@ pub async fn check() -> Response {
                 "SELECT current_setting('server_version_num')::int >= 160000
                 AND NOT current_setting('transaction_read_only')::boolean
                 AND uuidv7() IS NOT NULL AND to_regclass('push_log') IS NOT NULL
-                AND to_regclass('items') IS NOT NULL AND to_regclass('session') IS NOT NULL",
+                AND to_regclass('generation_jobs') IS NOT NULL AND to_regclass('items') IS NOT NULL AND to_regclass('session') IS NOT NULL",
             )
             .use_write_connection()
             .scalar::<bool>()

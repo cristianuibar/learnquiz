@@ -218,10 +218,7 @@ pub async fn retry(input: Value) -> Result<Value> {
                 .ok_or_else(|| error(400, "Invalid job ids"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(jobs) = roles::GENERATION
-        .get()
-        .filter(|_| !roles::generation_paused())
-    else {
+    if roles::generation_paused() {
         return Err(error(
             503,
             "Company training generation is paused until an official model path exists.",
@@ -231,18 +228,20 @@ pub async fn retry(input: Value) -> Result<Value> {
     let (mut queued, mut skipped, mut failed) = (0, 0, 0);
     for id in ids.into_iter().filter(|id| seen.insert(*id)) {
         if let Some(concept) = id.strip_prefix("concept:") {
-            if !jobs.questions_available() {
+            if roles::questions_paused() {
                 skipped += 1;
                 continue;
             }
-            let topic=db::default_connection()?.query(
+            let mut tx = db::begin().await?;
+            let topic=tx.query(
                 "UPDATE concepts c SET gen_status='pending',gen_started_at=NULL,gen_error=NULL,gen_token=NULL
                  FROM topics t WHERE c.id=$1 AND c.topic_id=t.id AND t.org_id IS NOT NULL AND c.gen_status='failed'
                    AND NOT EXISTS (SELECT FROM sources s WHERE s.id=c.source_id AND s.retired_at IS NOT NULL)
                  RETURNING c.topic_id"
             ).bind(concept).scalar::<String>().await?;
             if let Some(topic) = topic {
-                jobs.enqueue_questions(&topic);
+                crate::jobs::generation::enqueue(&mut tx, &topic, "", "items", concept).await?;
+                tx.commit().await?;
                 queued += 1;
             } else {
                 skipped += 1;

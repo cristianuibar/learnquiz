@@ -193,7 +193,10 @@ pub async fn send_due_learning_pushes(now_ms: i64) -> laravel::Result<usize> {
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| laravel::abort(500))?;
-    send_due_learning_pushes_with(now_ms, async |request| client.execute(request).await.ok()).await
+    send_due_learning_pushes_with(now_ms, async move |request| {
+        client.execute(request).await.ok()
+    })
+    .await
 }
 
 pub async fn send_due_learning_pushes_with(
