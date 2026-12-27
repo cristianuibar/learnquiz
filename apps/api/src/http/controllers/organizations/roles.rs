@@ -113,7 +113,7 @@ pub async fn detail(request: Request) -> Result<Response> {
     )
 }
 
-#[utoipa::path(patch,path="/api/v1/organizations/{orgId}/roles/{roleId}/concepts/{conceptId}",params(("orgId"=String, Path),("roleId"=String, Path),("conceptId"=String,Path)),request_body=Object,responses((status=200),(status=400),(status=403),(status=404)))]
+#[utoipa::path(patch,operation_id="update_role_concept",path="/api/v1/organizations/{orgId}/roles/{roleId}/concepts/{conceptId}",params(("orgId"=String, Path),("roleId"=String, Path),("conceptId"=String,Path)),request_body=Object,responses((status=200),(status=400),(status=403),(status=404)))]
 pub async fn concept(request: Request) -> Result<Response> {
     respond(
         async {
