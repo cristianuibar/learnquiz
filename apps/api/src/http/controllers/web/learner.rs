@@ -49,11 +49,8 @@ async fn run(user: &str, action: &str, id: &str, body: &Value) -> laravel::Resul
 async fn page(request: Request) -> laravel::Result<Response> {
     let path = request.path().trim_end_matches('/');
     if path == "/start" {
-        #[cfg(has_generation)]
         let available = crate::domain::generation::available("curriculum")
             && crate::jobs::generation::questions_available();
-        #[cfg(not(has_generation))]
-        let available = false;
         return Ok(super::render("Learner", json!({"available":available})));
     }
     let session = super::session(&request)?;
@@ -147,7 +144,6 @@ async fn action(mut request: Request) -> Response {
         let id = match action {
             "today" | "quick" | "flag" => "",
             "topic-status" => return learner::topic_status(&user.id, field("topicId")?).await,
-            #[cfg(has_generation)]
             "topic" => {
                 let topic = crate::jobs::generation::create_topic(
                     &user.id,
@@ -160,8 +156,6 @@ async fn action(mut request: Request) -> Response {
                 .await?;
                 return Ok(json!({"topicId":topic,"status":"generating"}));
             }
-            #[cfg(not(has_generation))]
-            "topic" => return Err(laravel::abort(503)),
             "placement" | "start" => field("topicId")?,
             "answer" | "next" | "end" | "prepare" | "session" => field("sessionId")?,
             "trace" => match field("scope")? {
@@ -175,7 +169,6 @@ async fn action(mut request: Request) -> Response {
             "diagram" => {
                 let id = field("conceptId")?;
                 let diagram = images::concept(&user, id).await?.diagram(id);
-                #[cfg(has_generation)]
                 if matches!(diagram, images::Diagram::Unavailable) {
                     crate::jobs::generation::diagram::request(&user.id, id).await?;
                 }

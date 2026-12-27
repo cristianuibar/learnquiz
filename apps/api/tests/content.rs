@@ -109,13 +109,17 @@ async fn ambiguous_document_quote_prevents_publication() -> laravel::Result<()> 
 #[laravel::test]
 async fn personal_path_survives_invalid_output_and_rejects_capped_creation() -> laravel::Result<()>
 {
-    use app::jobs::generation::create_topic;
     let server = common::ModelServer::new(vec![json!({"units":[]})]);
     let app = app::testing::create_with_env(&server.env());
     app.scope(async || {
-        let guest = app.post("/api/v1/auth/guest").json(json!({})).await.json();
-        let user = guest["user"]["id"].as_str().unwrap();
-        let topic = create_topic(user, " Mechanics ", Some("Basics"), Some("A lever pivots.")).await?;
+        let xhr = "XMLHttpRequest";
+        let guest = app.post("/auth/guest").header("X-Requested-With", xhr).json(json!({})).await;
+        let account = guest.assert_status(200).json();
+        let user = account["user"]["id"].as_str().unwrap();
+        let submit = |path| app.post(path).with_cookies_from(&guest).header("X-Requested-With", xhr);
+        let created = submit("/learn/topic").json(json!({"topic":" Mechanics ","goal":"Basics","sourceText":"A lever pivots."}))
+            .await.assert_status(200).json();
+        let topic = created["topicId"].as_str().unwrap();
         assert!(run_one().await?);
         assert_eq!(db::query!("SELECT t.title,t.generated_by,l.level,s.body_text FROM topics t
             JOIN learner_topic l ON l.topic_id=t.id AND l.learner_id=t.learner_id JOIN sources s ON s.topic_id=t.id
@@ -124,7 +128,10 @@ async fn personal_path_survives_invalid_output_and_rejects_capped_creation() -> 
         assert_eq!(db::query!("SELECT count(*) FROM generation_jobs WHERE topic_id={topic} AND kind='items'").scalar::<i64>().await?,Some(12));
         db::query!("INSERT INTO model_calls (learner_id,purpose,model,latency_ms,ok)
                 SELECT {user},'items','test',0,false FROM generate_series(1,149)").insert().await?;
-        assert_eq!(create_topic(user,"Another",None,Some("Should be rolled back")).await.unwrap_err().status(),429);
+        submit("/learn/topic-status").json(json!({"topicId":topic})).await
+            .assert_status(200).assert_json_path("status","generating");
+        submit("/learn/topic").json(json!({"topic":"Another","sourceText":"Should be rolled back"}))
+            .await.assert_status(429);
         assert_eq!(db::query!("SELECT count(*) FROM topics").scalar::<i64>().await?,Some(1));
         assert_eq!(server.requests().len(),1);
         Ok(())
