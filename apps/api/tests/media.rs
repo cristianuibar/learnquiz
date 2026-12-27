@@ -124,6 +124,9 @@ async fn company_media_checks_current_roles_and_invite_scope(
             .assert_json_path("status", status);
         app.get(diagram).token(&learner).await.assert_status(404);
     }
+    db::query!("UPDATE topics SET learner_id={id} WHERE id='topic'")
+        .update()
+        .await?;
     db::query!("DELETE FROM member WHERE user_id={id}")
         .delete()
         .await?;

@@ -29,7 +29,10 @@ fn respond(result: laravel::Result<Value>) -> laravel::Result<Response> {
             } else {
                 error.to_string()
             };
-            Response::new((status, Json(json!({"error":message}))))
+            let mut response = Response::new((status, Json(json!({"error":message}))));
+            response.extensions_mut().insert(super::V1Error);
+            response
         }
-    })
+    }
+    .with_header("cache-control", "no-store"))
 }

@@ -16,6 +16,7 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, config| {
             crate::config::validate(config);
+            middleware.append(crate::http::controllers::route_errors);
             let proxies = &config.section::<crate::config::Edge>().trusted_proxies;
             if !proxies.is_empty() {
                 assert!(

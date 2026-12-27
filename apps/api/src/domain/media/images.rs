@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 use super::storage::{self, Object};
 use crate::models::User;
 
-pub const TOPIC_ACCESS: &str = "(t.learner_id = $1 OR EXISTS (
+pub const TOPIC_ACCESS: &str = "((t.job_role_id IS NULL AND t.learner_id = $1) OR EXISTS (
     SELECT 1 FROM member_role_assignments a
     JOIN member m ON m.organization_id = a.org_id AND m.user_id = a.user_id
     JOIN job_roles r ON r.org_id = a.org_id AND r.id = a.job_role_id
