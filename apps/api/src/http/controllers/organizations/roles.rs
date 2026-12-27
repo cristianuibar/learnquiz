@@ -1,7 +1,7 @@
 use super::{body, param, portal, respond};
 use crate::domain::organizations::{
     error,
-    roles::{self, Document, Operation, PrivateDisk},
+    roles::{self, Document, MediaStorage, Operation},
 };
 use laravel::Result;
 use laravel::http::{Request, Response, UploadedFile};
@@ -91,7 +91,7 @@ pub async fn upload(request: Request) -> Result<Response> {
                     filename: String::new(),
                 }
             };
-            roles::upload(&PrivateDisk, &access, &role, replaces.as_deref(), doc).await
+            roles::upload(&MediaStorage, &access, &role, replaces.as_deref(), doc).await
         }
         .await,
     )
@@ -148,7 +148,7 @@ async fn document(request: Request, action: Operation) -> Result<Response> {
             let access = portal(&request, true).await?;
             body(&request)?;
             roles::document(
-                &PrivateDisk,
+                &MediaStorage,
                 &access,
                 &param(&request, "roleId")?,
                 &param(&request, "sourceId")?,

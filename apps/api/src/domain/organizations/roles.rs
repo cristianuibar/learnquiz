@@ -1,5 +1,6 @@
 use super::{Portal, companies::lock_admin, error};
-use laravel::{Result, db, storage};
+use crate::domain::media::storage;
+use laravel::{Result, db};
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -53,11 +54,11 @@ pub trait DocumentStorage: Sync {
     fn delete(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
-pub struct PrivateDisk;
+pub struct MediaStorage;
 
-impl DocumentStorage for PrivateDisk {
+impl DocumentStorage for MediaStorage {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
-        storage::put(key, bytes).await
+        storage::put(key, bytes, "application/pdf").await
     }
     async fn delete(&self, key: &str) -> Result<()> {
         storage::delete(key).await

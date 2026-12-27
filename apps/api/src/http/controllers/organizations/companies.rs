@@ -46,7 +46,7 @@ pub async fn delete_company(request: Request) -> laravel::Result<Response> {
     )
 }
 
-#[utoipa::path(get,path="/api/v1/organizations/{orgId}/settings",params(("orgId"=String,Path)),responses((status=200,body=Object),(status=401),(status=403)))]
+#[utoipa::path(get,path="/api/v1/organizations/{orgId}/settings",operation_id="organization_settings",params(("orgId"=String,Path)),responses((status=200,body=Object),(status=401),(status=403)))]
 pub async fn settings(request: Request) -> laravel::Result<Response> {
     respond(async { companies::settings(portal(&request, false).await?).await }.await)
 }

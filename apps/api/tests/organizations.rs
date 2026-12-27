@@ -66,15 +66,29 @@ async fn invitation_is_bound_to_the_recipient_and_disclosure_to_the_member(
         .token(&owner)
         .await
         .assert_json_path("adminCompanies", json!([{"name":"Acme","slug":"acme"}]));
-    let settings = json!({"name":"Acme","timezone":"UTC","workingHours":{"days":[1,2],"start":"09:00","end":"17:00"},"accent":"#223388"});
+    let png = hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
     app.put("/api/v1/organizations/acme/settings")
         .token(&owner)
-        .json(settings)
+        .form([
+            ("name", "Acme"),
+            ("timezone", "UTC"),
+            ("days[]", "1"),
+            ("days[]", "2"),
+            ("start", "09:00"),
+            ("end", "17:00"),
+            ("accent", "#223388"),
+        ])
+        .attach(
+            "logo",
+            laravel::http::client::Attachment::from_data(png, "logo.png"),
+        )
         .await
         .assert_status(200);
-    db::query!("UPDATE org_settings SET logo_key='logos/a b'")
-        .update()
-        .await?;
+    let logo_key = db::query!("SELECT logo_key FROM org_settings")
+        .scalar::<String>()
+        .await?
+        .unwrap()
+        .replace('/', "%2F");
     let invitation = app
         .post("/api/v1/organizations/acme/invitations")
         .token(&owner)
@@ -91,8 +105,12 @@ async fn invitation_is_bound_to_the_recipient_and_disclosure_to_the_member(
         .assert_json_path("roleName", "Driver")
         .assert_json_path(
             "logoUrl",
-            format!("/api/invites/{invite}/logo?v=logos%2Fa%20b"),
+            format!("/api/invites/{invite}/logo?v={logo_key}"),
         );
+    app.get(format!("/api/invites/{invite}/logo?v={logo_key}"))
+        .await
+        .assert_status(200)
+        .assert_header("content-type", "image/png");
     app.get(&path)
         .token(&owner)
         .await
@@ -113,10 +131,15 @@ async fn invitation_is_bound_to_the_recipient_and_disclosure_to_the_member(
         .assert_json_path(
             "logoUrl",
             format!(
-                "/api/org/{}/logo?v=logos%2Fa%20b",
+                "/api/org/{}/logo?v={logo_key}",
                 invitation["organizationId"].as_str().unwrap()
             ),
         );
+    app.get("/api/org/acme/logo")
+        .token(&member)
+        .await
+        .assert_status(200)
+        .assert_header("content-type", "image/png");
     app.get("/api/v1/session")
         .token(&member)
         .await

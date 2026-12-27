@@ -3,7 +3,8 @@ use super::{
     roles::{generation_paused, questions_paused},
 };
 use crate::auth::Session;
-use laravel::{Result, db, storage};
+use crate::domain::media::storage;
+use laravel::{Result, db};
 use serde_json::{Value, json};
 
 fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
@@ -411,14 +412,20 @@ pub async fn save_settings(
         if file.size() > 2 * 1024 * 1024 {
             return Err(error(400, "Logo must be 2 MB or smaller"));
         }
-        if !matches!(
-            file.content_type(),
-            Some("image/png" | "image/jpeg" | "image/webp")
-        ) || file.content_type() != file.client_content_type()
-        {
-            return Err(error(400, "Upload a PNG, JPEG or WebP logo"));
-        }
-        Some(file.store(format!("org-logos/{org}")).await?)
+        let content_type = file
+            .content_type()
+            .filter(|kind| {
+                matches!(*kind, "image/png" | "image/jpeg" | "image/webp")
+                    && Some(*kind) == file.client_content_type()
+            })
+            .ok_or_else(|| error(400, "Upload a PNG, JPEG or WebP logo"))?;
+        let id = db::query!("SELECT uuidv7()::text")
+            .scalar::<String>()
+            .await?
+            .ok_or_else(|| laravel::abort(500))?;
+        let key = format!("org-logos/{org}/{id}");
+        storage::put(&key, file.bytes().await?, content_type).await?;
+        Some(key)
     } else {
         None
     };
