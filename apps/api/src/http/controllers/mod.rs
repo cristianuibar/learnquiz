@@ -10,3 +10,4 @@ pub struct Probe {
 pub async fn health() -> Json<Probe> {
     Json(Probe { status: "ok" })
 }
+pub mod organizations;
