@@ -2,14 +2,30 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild app.jsx --bundle --minify --outfile=../../public/build/app.js"
+    "typecheck": "tsc --noEmit",
+    "build": "vite build"
   },
   "dependencies": {
     "@inertiajs/react": "^3.8.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "lucide-react": "1.77.0",
+    "motion": "14.14.0",
+    "radix-ui": "1.8.1",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.7.1",
+    "zod": "4.6.7",
+    "@learnquiz/tokens": "file:../../../../packages/tokens",
+    "@learnquiz/api": "file:../../../../packages/api"
   },
   "devDependencies": {
-    "esbuild": "^0.28.0"
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "tailwindcss": "4.3.5",
+    "@tailwindcss/vite": "4.3.5"
   }
 }

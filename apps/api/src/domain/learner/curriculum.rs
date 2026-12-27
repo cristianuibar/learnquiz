@@ -187,3 +187,67 @@ pub(super) async fn flag(
     }
     Ok(json!({"ok":true}))
 }
+
+pub(super) async fn trace(
+    db: &mut Transaction<'_>,
+    user: &str,
+    id: &str,
+    session: bool,
+) -> Result<Value> {
+    let mut planning = Value::Null;
+    if session {
+        let (topic_id, plan) = db.query(
+            "SELECT topic_id,(plan_json->'planning')::text FROM sessions WHERE id=$1 AND learner_id=$2",
+        ).bind(id).bind(user).select_one_as::<(String, Option<String>)>().await?
+            .ok_or_else(|| Error::missing("Session not found"))?;
+        topic(db, user, &topic_id).await?;
+        if let Some(raw) = plan {
+            let plan = parse(&raw)?;
+            let reasons = plan["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["reason"].as_str())
+                .map(|r| json!({"reason":r}))
+                .collect::<Vec<_>>();
+            planning = json!({"planner":plan["planner"].as_str(),"steps":reasons});
+        }
+    } else {
+        topic(db, user, id).await?;
+    }
+    let rows = db.query(
+        "SELECT json_build_object('id',id,'purpose',purpose,'model',model,'latencyMs',latency_ms,
+         'promptTokens',prompt_tokens,'completionTokens',completion_tokens,'reasoningTokens',reasoning_tokens,
+         'costUsd',cost_usd,'ok',ok,'createdAt',floor(extract(epoch FROM created_at)*1000))::text
+         FROM model_calls WHERE learner_id=$1 AND (($3 AND session_id=$2) OR
+         (NOT $3 AND topic_id=$2 AND purpose IN ('curriculum','items','self_check','diagram','procedure')))
+         ORDER BY created_at,id",
+    ).bind(user).bind(id).bind(session).select_as::<String>().await?;
+    let calls = rows
+        .iter()
+        .map(|row| parse(row))
+        .collect::<Result<Vec<_>>>()?;
+    let total = calls
+        .iter()
+        .filter_map(|call| call["costUsd"].as_f64())
+        .sum::<f64>();
+    Ok(json!({"calls":calls,"totalCostUsd":total,"planning":planning}))
+}
+
+pub(crate) async fn topic_status(user: &str, topic: &str) -> laravel::Result<Value> {
+    let status = db::default_connection()?
+        .query(
+            "SELECT CASE WHEN status='ready' AND NOT EXISTS (
+            SELECT FROM items WHERE topic_id=t.id AND status='active' AND format<>'short'
+         ) THEN CASE WHEN EXISTS (
+            SELECT FROM concepts WHERE topic_id=t.id AND gen_status IN ('pending','generating')
+         ) THEN 'generating' ELSE 'failed' END ELSE status END
+         FROM topics t WHERE id=$1 AND learner_id=$2 AND org_id IS NULL",
+        )
+        .bind(topic)
+        .bind(user)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    Ok(json!({"topicId":topic,"status":status}))
+}

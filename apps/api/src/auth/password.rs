@@ -6,6 +6,10 @@ use tokio::sync::Semaphore;
 
 static HASH_SLOTS: Semaphore = Semaphore::const_new(4);
 
+pub fn valid(password: &str) -> bool {
+    password.len() <= 1024 && password.chars().count() >= 8
+}
+
 pub async fn hash(password: String) -> laravel::Result<String> {
     blocking(move || {
         Argon2::default()

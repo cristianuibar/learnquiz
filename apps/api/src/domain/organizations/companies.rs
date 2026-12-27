@@ -205,7 +205,7 @@ pub async fn save_role(portal: Portal, id: Option<String>, input: Value) -> Resu
     }).await
 }
 
-pub async fn members(portal: Portal) -> Result<Value> {
+pub async fn members(portal: &Portal) -> Result<Value> {
     let members=db::default_connection()?.query(r#"SELECT jsonb_build_object('id',m.id,'userId',m.user_id,
         'role',m.role,'email',u.email,'name',u.name,'jobRoleId',a.job_role_id,
         'assignedAt',floor(extract(epoch FROM a.assigned_at)*1000)::bigint)
@@ -584,4 +584,24 @@ pub async fn overview(portal: Portal) -> Result<Value> {
     value["roles"] = roles_of(org, true, false).await?;
     value["generationPaused"] = json!(generation_paused());
     Ok(value)
+}
+
+pub async fn retry_concept(portal: Portal, role: &str, concept: &str) -> Result<Value> {
+    let owned = db::default_connection()?
+        .query(
+            "SELECT c.id FROM concepts c JOIN topics t ON t.id=c.topic_id
+         JOIN job_roles r ON r.id=t.job_role_id AND r.org_id=t.org_id
+         WHERE t.org_id=$1 AND r.id=$2 AND r.status='active' AND c.id=$3",
+        )
+        .bind(&portal.org_id)
+        .bind(role)
+        .bind(concept)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(|| error(404, "Concept not found"))?;
+    let result = super::admin::retry(json!({"ids":[format!("concept:{owned}")]})).await?;
+    if result["queued"] != 1 {
+        return Err(error(409, "This concept is no longer available for retry."));
+    }
+    Ok(result)
 }

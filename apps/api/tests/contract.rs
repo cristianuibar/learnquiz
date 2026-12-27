@@ -38,12 +38,14 @@ async fn public_contract_and_inertia_entry(app: Application) {
             "{path}"
         );
     }
-    app.get("/")
-        .await
-        .assert_status(200)
-        .assert_see("/build/app.js");
+    let initial = app.get("/").await;
+    initial.assert_status(200).assert_see("/build/app.js");
     app.get("/")
         .header("X-Inertia", "true")
+        .header(
+            "X-Inertia-Version",
+            &initial.assert_inertia().page().version,
+        )
         .await
         .assert_status(200)
         .assert_json_path("component", "Home");

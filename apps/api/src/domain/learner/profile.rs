@@ -56,8 +56,13 @@ fn weeks_until(
     weeks
 }
 
-pub(super) async fn profile(db: &mut Transaction<'_>, user: &str, name: &str) -> Result<Value> {
-    let context = progress::context(db, user, None, true).await?;
+pub(super) async fn profile(
+    db: &mut Transaction<'_>,
+    user: &str,
+    name: &str,
+    org: Option<&str>,
+) -> Result<Value> {
+    let context = progress::context(db, user, None, true, org).await?;
     let role = &context["role"];
     let topic = &context["topic"];
     let now = context["now"].as_i64().ok_or_else(Error::internal)?;
@@ -179,7 +184,7 @@ pub(super) async fn profile(db: &mut Transaction<'_>, user: &str, name: &str) ->
     let reached_weeks = achieved.map(|at| weeks(now.min(monday(at) + WEEK)));
     let weeks = weeks(now);
     Ok(json!({
-        "readOnly":false,"name":name,"role":role["name"],"benchmark":benchmark,
+        "readOnly":org.is_some(),"name":name,"role":role["name"],"benchmark":benchmark,
         "topic":topic["id"].as_str().map(|id|json!({"id":id,"title":topic["title"]})),
         "started":!history.is_empty(),"mastery":mastery,"units":units,
         "onboarding":role.as_object().map(|_|json!({"day":role["day"],"days":role["days"]})),
@@ -190,4 +195,31 @@ pub(super) async fn profile(db: &mut Transaction<'_>, user: &str, name: &str) ->
         "sessionCounts":{"total":sessions.iter().filter(|&&at|at<=now).count(),
             "week":sessions.iter().filter(|&&at|at>=week_start && at<=now).count()}
     }))
+}
+
+pub(crate) async fn member_profile(
+    access: &crate::domain::organizations::Portal,
+    user: &str,
+) -> Result<Value> {
+    let mut db = db::begin().await?;
+    let name = db
+        .query(
+            r#"SELECT u.name FROM member m JOIN "user" u ON u.id=m.user_id
+        WHERE m.user_id=$1 AND m.organization_id=$2 FOR SHARE OF m"#,
+        )
+        .bind(user)
+        .bind(&access.org_id)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(|| Error::missing("Person not found"))?;
+    let profile = profile(&mut db, user, &name, Some(&access.org_id)).await?;
+    let flags = db.query("SELECT jsonb_build_object('id',f.id,'reason',f.reason,'note',f.note,
+        'stem',i.payload_json->>'stem','roleId',r.id,'itemId',i.id,
+        'createdAt',floor(extract(epoch FROM f.created_at)*1000)::bigint,'resolved',f.resolved_at IS NOT NULL)
+        FROM item_flags f JOIN items i ON i.id=f.item_id JOIN topics t ON t.id=i.topic_id
+        JOIN job_roles r ON r.id=t.job_role_id AND r.org_id=t.org_id
+        WHERE f.user_id=$1 AND t.org_id=$2 ORDER BY f.created_at DESC")
+        .bind(user).bind(&access.org_id).select_as::<(Value,)>().await?.into_iter().map(|(row,)|row).collect::<Vec<_>>();
+    db.commit().await?;
+    Ok(json!({"profile":profile,"flags":flags}))
 }

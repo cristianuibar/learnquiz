@@ -6,6 +6,7 @@ pub(super) async fn context(
     user: &str,
     target: Option<&str>,
     profile: bool,
+    org: Option<&str>,
 ) -> Result<Value> {
     let row = db.query(
         "
@@ -14,7 +15,7 @@ pub(super) async fn context(
         FROM member_role_assignments a JOIN member m ON m.organization_id=a.org_id AND m.user_id=a.user_id
         JOIN job_roles j ON j.org_id=a.org_id AND j.id=a.job_role_id JOIN organization o ON o.id=j.org_id
         LEFT JOIN org_settings os ON os.org_id=o.id LEFT JOIN topics t ON t.job_role_id=j.id AND t.org_id=j.org_id
-        WHERE a.user_id=$1 AND j.status='active' AND ($2::text IS NULL OR t.id=$2) AND ($3 OR t.id IS NOT NULL)
+        WHERE a.user_id=$1 AND ($4::text IS NULL OR a.org_id=$4) AND j.status='active' AND ($2::text IS NULL OR t.id=$2) AND ($3 OR t.id IS NOT NULL)
         ORDER BY a.assigned_at DESC LIMIT 1 FOR SHARE OF a,m,j
     ), current_time_ms AS (SELECT clock_timestamp() instant)
     SELECT json_build_object('now',floor(extract(epoch FROM instant)*1000)::bigint,
@@ -25,9 +26,9 @@ pub(super) async fn context(
         'createdAt',floor(extract(epoch FROM t.created_at)*1000)::bigint) END)::text
     FROM current_time_ms LEFT JOIN active a ON true LEFT JOIN topics t ON t.id=coalesce(
         (SELECT id FROM topics WHERE id=a.id AND (NOT $3 OR status='ready')),
-        (SELECT id FROM topics WHERE learner_id=$1 AND job_role_id IS NULL AND status='ready' AND ($2 IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1))",
+        (SELECT id FROM topics WHERE $4 IS NULL AND learner_id=$1 AND job_role_id IS NULL AND status='ready' AND ($2 IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1))",
     )
-    .bind(user).bind(target).bind(profile).scalar::<String>().await?.ok_or_else(Error::internal)?;
+    .bind(user).bind(target).bind(profile).bind(org).scalar::<String>().await?.ok_or_else(Error::internal)?;
     parse(&row)
 }
 
@@ -101,7 +102,7 @@ pub(super) async fn units(
 
 pub(super) async fn path(db: &mut Transaction<'_>, user: &str, id: &str) -> Result<Value> {
     let t = topic(db, user, id).await?;
-    let role = &context(db, user, Some(id), false).await?["role"];
+    let role = &context(db, user, Some(id), false, None).await?["role"];
     let benchmark = role["benchmark"].as_f64().unwrap_or(0.85);
     let ready = t["status"] == "ready";
     let personal = t["job_role_id"].is_null();
@@ -154,7 +155,7 @@ pub(super) async fn path(db: &mut Transaction<'_>, user: &str, id: &str) -> Resu
 }
 
 pub(super) async fn today(db: &mut Transaction<'_>, user: &str) -> Result<Value> {
-    let ctx = context(db, user, None, false).await?;
+    let ctx = context(db, user, None, false, None).await?;
     let t = &ctx["topic"];
     let Some(id) = t["id"].as_str() else {
         return Ok(json!({"topic":null,"role":null,"plan":null}));

@@ -17,7 +17,9 @@ use crate::http::middleware::{require_org_admin, web_write};
     web_login,
     web_guest,
     web_me,
-    web_logout
+    web_logout,
+    forgot_password,
+    reset_password
 ))]
 pub struct Docs;
 
@@ -34,6 +36,8 @@ pub fn routes(route: &mut Router) {
                 route.post("/auth/login", web_login);
                 route.post("/auth/guest", web_guest);
                 route.post("/auth/logout", web_logout);
+                route.post("/auth/forgot-password", forgot_password);
+                route.post("/auth/reset-password", reset_password);
             });
         });
     route.get("/auth/me", web_me);
@@ -147,4 +151,34 @@ async fn web_me(request: Request) -> laravel::Result<Response> {
 #[utoipa::path(post, path = "/auth/logout", responses((status = 204), (status = 401), (status = 403)))]
 async fn web_logout(request: Request) -> laravel::Result<Response> {
     Channel::Web.logout(&request).await
+}
+
+#[laravel::input]
+#[validate(anyone)]
+#[derive(ToSchema)]
+struct ForgotPassword {
+    email: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+#[derive(ToSchema)]
+struct ResetPassword {
+    token: String,
+    password: String,
+}
+
+#[utoipa::path(post, path = "/auth/forgot-password", request_body = ForgotPassword,
+    responses((status = 204), (status = 403), (status = 422), (status = 503)))]
+async fn forgot_password(request: Request) -> laravel::Result<Response> {
+    auth::recovery::request(&request.json::<ForgotPassword>()?.email).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[utoipa::path(post, path = "/auth/reset-password", request_body = ResetPassword,
+    responses((status = 204), (status = 403), (status = 422)))]
+async fn reset_password(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<ResetPassword>()?;
+    auth::recovery::reset(&input.token, input.password).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

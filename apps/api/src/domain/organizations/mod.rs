@@ -150,7 +150,7 @@ pub fn accessible_accent(color: &str) -> bool {
         >= 4.5
 }
 
-pub async fn branding(session: Option<Session>) -> laravel::Result<Value> {
+pub async fn branding(session: Option<&Session>) -> laravel::Result<Value> {
     let Some(session) = session.filter(|s| !s.user.is_anonymous) else {
         return Ok(Value::Null);
     };
@@ -159,7 +159,7 @@ pub async fn branding(session: Option<Session>) -> laravel::Result<Value> {
          JOIN member m ON m.user_id=a.user_id AND (a.active_organization_id IS NULL OR a.active_organization_id=m.organization_id)
          JOIN organization o ON o.id=m.organization_id LEFT JOIN org_settings s ON s.org_id=o.id
          WHERE a.id=$1 ORDER BY m.created_at,m.id LIMIT 1")
-        .bind(session.id).select_one_as::<(String,String,Option<String>,Option<String>)>().await?;
+        .bind(&session.id).select_one_as::<(String,String,Option<String>,Option<String>)>().await?;
     Ok(row.map_or(Value::Null,|(id,name,key,accent)|json!({"name":name,"logoUrl":logo_url(&id,key.as_deref()),"accent":accent.filter(|s|accessible_accent(s))})))
 }
 
@@ -183,11 +183,11 @@ pub async fn invite(id: &str, viewer: Option<Session>) -> laravel::Result<Value>
     )
 }
 
-pub async fn shell(access: Portal) -> laravel::Result<Value> {
+pub async fn shell(access: &Portal) -> laravel::Result<Value> {
     let (name,slug,key,role)=db::default_connection()?.query(
         "SELECT o.name,o.slug,s.logo_key,m.role FROM organization o LEFT JOIN org_settings s ON s.org_id=o.id
          LEFT JOIN member m ON m.organization_id=o.id AND m.user_id=$2 WHERE o.id=$1")
-        .bind(&access.org_id).bind(access.user.id).select_one_as::<(String,String,Option<String>,Option<String>)>().await?.ok_or_else(||error(404,"Company not found"))?;
+        .bind(&access.org_id).bind(&access.user.id).select_one_as::<(String,String,Option<String>,Option<String>)>().await?.ok_or_else(||error(404,"Company not found"))?;
     let logo = role
         .as_ref()
         .and_then(|_| logo_url(&access.org_id, key.as_deref()));

@@ -89,7 +89,7 @@ pub async fn people(request: Request) -> laravel::Result<Response> {
 
 #[utoipa::path(get,path="/api/v1/organizations/{orgId}/members",params(("orgId"=String,Path)),responses((status=200,body=Object),(status=401),(status=403)))]
 pub async fn members(request: Request) -> laravel::Result<Response> {
-    respond(async { companies::members(portal(&request, false).await?).await }.await)
+    respond(async { companies::members(&portal(&request, false).await?).await }.await)
 }
 
 #[utoipa::path(put,path="/api/v1/organizations/{orgId}/members/{userId}",params(("orgId"=String,Path),("userId"=String,Path)),request_body=Object,responses((status=200,body=Object),(status=401),(status=403),(status=400),(status=409)))]
@@ -226,6 +226,20 @@ pub async fn accept(request: Request) -> laravel::Result<Response> {
         async {
             body(&request)?;
             companies::accept(authenticated(&request).await?, param(&request, "id")?).await
+        }
+        .await,
+    )
+}
+
+pub async fn retry_concept(request: Request) -> laravel::Result<Response> {
+    respond(
+        async {
+            companies::retry_concept(
+                portal(&request, true).await?,
+                &param(&request, "roleId")?,
+                &param(&request, "conceptId")?,
+            )
+            .await
         }
         .await,
     )

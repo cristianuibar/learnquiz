@@ -1,7 +1,9 @@
 mod curriculum;
+pub(crate) use curriculum::topic_status;
 mod learning;
 mod play;
 mod profile;
+pub(crate) use profile::member_profile;
 mod progress;
 use laravel::db::{self, Transaction};
 use serde_json::{Value, json};
@@ -54,9 +56,10 @@ pub(crate) async fn run(user: &str, action: &str, id: &str, body: &Value) -> Res
         .ok_or_else(|| Error::new(401, "Unauthorized"))?;
     let result = match action {
         "today" => progress::today(db, user).await,
-        "profile" => profile::profile(db, user, &name).await,
+        "profile" => profile::profile(db, user, &name, None).await,
         "path" => progress::path(db, user, id).await,
         "procedure" => curriculum::procedure(db, user, id).await,
+        "trace" => curriculum::trace(db, user, id, body["scope"] == "session").await,
         "history" => curriculum::history(db, user, id).await,
         "report" | "flag" => curriculum::flag(db, user, guest, action, id, body).await,
         _ => play::run(db, user, action, id, body).await,
