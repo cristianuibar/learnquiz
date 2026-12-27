@@ -1,11 +1,16 @@
 use laravel::{http::middleware::Throttle, prelude::*};
+use serde_json::json;
 use utoipa::{OpenApi, ToSchema};
 
-use crate::auth::{self, Channel, SignedIn};
+use crate::auth::{self, Channel, InstalledSession, SignedIn};
 use crate::http::middleware::{require_org_admin, web_write};
 
 #[derive(OpenApi)]
 #[openapi(paths(
+    installed_register,
+    installed_login,
+    installed_logout,
+    capabilities,
     register,
     login,
     guest,
@@ -24,9 +29,17 @@ use crate::http::middleware::{require_org_admin, web_write};
 pub struct Docs;
 
 pub fn routes(route: &mut Router) {
+    route.get("/api/v1/auth/capabilities", capabilities);
+    route.post("/api/v1/auth/facebook/prepare", facebook_unavailable);
+    route.post("/api/v1/auth/facebook/exchange", facebook_unavailable);
+    route.get("/api/v1/auth/facebook/start", facebook_unavailable);
+    route.get("/api/v1/auth/facebook/callback", facebook_unavailable);
+    route.post("/api/auth/sign-out", installed_logout);
     route
         .middleware(Throttle::per_minute(30).bucket("auth"))
         .group(|route| {
+            route.post("/api/auth/sign-up/email", installed_register);
+            route.post("/api/auth/sign-in/email", installed_login);
             route.post("/api/v1/auth/register", register);
             route.post("/api/v1/auth/login", login);
             route.post("/api/v1/auth/guest", guest);
@@ -181,4 +194,54 @@ async fn reset_password(request: Request) -> laravel::Result<Response> {
     let input = request.json::<ResetPassword>()?;
     auth::recovery::reset(&input.token, input.password).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[utoipa::path(post, path = "/api/auth/sign-up/email", request_body = Registration,
+    responses((status = 200, body = InstalledSession), (status = 422)))]
+async fn installed_register(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Registration>()?;
+    match Channel::Installed
+        .register(&request, input.name, input.email, input.password)
+        .await
+    {
+        Err(e) if e.status() == StatusCode::CONFLICT => Ok(Json(
+            json!({"message":"User already exists. Use another email."}),
+        )
+        .into_response()
+        .with_status(422)),
+        result => result,
+    }
+}
+
+#[utoipa::path(post, path = "/api/auth/sign-in/email", request_body = Credentials,
+    responses((status = 200, body = InstalledSession), (status = 401), (status = 422)))]
+async fn installed_login(request: Request) -> laravel::Result<Response> {
+    let input = request.json::<Credentials>()?;
+    match Channel::Installed
+        .login(&request, input.email, input.password)
+        .await
+    {
+        Err(e) if e.status() == StatusCode::UNAUTHORIZED => {
+            Ok(Json(json!({"message":"Invalid email or password"}))
+                .into_response()
+                .with_status(401))
+        }
+        result => result,
+    }
+}
+
+#[utoipa::path(post, path = "/api/auth/sign-out", responses((status = 200, body = Object), (status = 401)))]
+async fn installed_logout(request: Request) -> laravel::Result<Response> {
+    Channel::Installed.logout(&request).await
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/capabilities", responses((status = 200, body = Object)))]
+async fn capabilities() -> Response {
+    Json(json!({"facebook":false})).with_header("cache-control", "no-store")
+}
+
+async fn facebook_unavailable() -> Response {
+    Json(json!({"error":"Facebook sign-in is unavailable."}))
+        .with_header("cache-control", "no-store")
+        .with_status(404)
 }
