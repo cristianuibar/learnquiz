@@ -51,7 +51,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npm --prefix resources/js ci && npm --prefix resources/js run build
+      - run: npm --prefix resources/js ci && npm --prefix resources/js run typecheck && npm --prefix resources/js run build
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo +stable fmt --check
       - run: cargo +stable check --locked --all-targets

@@ -1,4 +1,5 @@
 mod password;
+pub mod recovery;
 mod tokens;
 
 use laravel::{db, prelude::*};
@@ -8,7 +9,7 @@ use utoipa::ToSchema;
 use crate::models::User;
 use tokens::{Purpose, SESSION_SECONDS, digest};
 
-const COOKIE: &str = "learnquiz_session";
+pub(crate) const COOKIE: &str = "learnquiz_session";
 
 #[derive(Clone, Copy)]
 pub enum Channel {
@@ -16,6 +17,7 @@ pub enum Channel {
     Mobile,
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub(crate) id: String,
     pub user: User,
@@ -179,8 +181,7 @@ impl Channel {
                 && email.rsplit_once('@').is_some_and(|(_, domain)| {
                     domain.contains('.') && !domain.ends_with(".invalid")
                 })
-                && password.chars().count() >= 8
-                && password.len() <= 1024,
+                && password::valid(&password),
             422,
         )?;
         let guest = self.current(request).await?;
@@ -218,7 +219,7 @@ impl Channel {
                      AND (NOT u.banned OR u.ban_expires <= now())"#)
             .bind(email.trim()).select_one_as::<(String, String, String, String)>().await?
             .ok_or_else(|| laravel::abort(401))?;
-        password::check(password, hash).await?;
+        password::check(password, hash.clone()).await?;
         let guest = self
             .current(request)
             .await?
@@ -227,6 +228,8 @@ impl Channel {
             if let Some(guest) = guest {
                 move_guest_data(tx, guest, &id).await?;
             }
+            tx.query("SELECT user_id FROM account WHERE user_id = $1 AND provider_id = 'credential' AND password = $2 FOR SHARE")
+                .bind(&id).bind(hash).scalar::<String>().await?.ok_or_else(|| laravel::abort(401))?;
             self.issue(
                 tx,
                 User {
@@ -366,6 +369,8 @@ async fn promote_guest(
 pub async fn refresh(token: String) -> laravel::Result<Response> {
     let claims = tokens::verify(&token, Purpose::Refresh)?;
     db::transaction(async |tx| {
+        tx.query(r#"SELECT id FROM "user" WHERE id = $1 FOR SHARE"#)
+            .bind(&claims.sub).scalar::<String>().await?.ok_or_else(|| laravel::abort(401))?;
         let (id, email, name, is_anonymous) = tx.query(
             r#"DELETE FROM session s USING "user" u
                WHERE s.user_id = u.id AND s.kind = 'mobile' AND s.id = $1 AND u.id = $2

@@ -487,3 +487,80 @@ async fn personal_reviews_use_the_bearer_and_decoded_topic_even_with_body_overri
         .assert_status(403);
     Ok(())
 }
+
+#[laravel::test]
+async fn web_placement_requires_cookie_and_xhr_and_replays_a_lost_answer(
+    app: Application,
+) -> laravel::Result<()> {
+    let version = app.get("/").await.assert_inertia().page().version.clone();
+    let account = employee(&app).await?;
+    let cookie = app
+        .post("/auth/login")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({"email":"employee@example.com","password":"a long passphrase"}))
+        .await;
+    cookie.assert_status(200);
+    let submit = |action: &str| {
+        app.post(format!("/learn/{action}"))
+            .with_cookies_from(&cookie)
+            .header("X-Requested-With", "XMLHttpRequest")
+    };
+    let page = |path: &str| {
+        app.get(path)
+            .with_cookies_from(&cookie)
+            .header("X-Inertia", "true")
+            .header("X-Inertia-Version", &version)
+    };
+    submit("disclosure")
+        .json(json!({}))
+        .await
+        .assert_status(200);
+    page("/today")
+        .await
+        .assert_status(200)
+        .assert_json_path("props.data.today.topic.id", "safety");
+    let start = submit("placement")
+        .json(json!({"topicId":"safety"}))
+        .await
+        .assert_status(200)
+        .json();
+    let id = start["sessionId"].as_str().unwrap();
+    page(&format!("/play/{id}"))
+        .await
+        .assert_status(200)
+        .assert_json_path("props.data.sessionId", id);
+    submit("session")
+        .json(&start)
+        .await
+        .assert_status(200)
+        .assert_json_path("item.id", "button");
+    let mut body = answer("a");
+    body["sessionId"] = json!(id);
+    app.post("/learn/answer")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .token(account["accessToken"].as_str().unwrap())
+        .json(&body)
+        .await
+        .assert_status(401);
+    app.post("/learn/answer")
+        .with_cookies_from(&cookie)
+        .json(&body)
+        .await
+        .assert_status(403);
+    let reveal = submit("answer").json(&body).await.assert_status(200).json();
+    assert_eq!(
+        submit("answer").json(&body).await.assert_status(200).json(),
+        reveal
+    );
+    submit("next")
+        .json(&start)
+        .await
+        .assert_status(200)
+        .assert_json_path("ended", true);
+    page(&format!("/play/{id}/done"))
+        .await
+        .assert_status(200)
+        .assert_json_path("props.data.summary.total", 1)
+        .assert_json_path("props.data.summary.correct", 1);
+    Ok(())
+}

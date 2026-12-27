@@ -137,6 +137,8 @@ pub(super) async fn run(
             session.finish(db, false).await?;
             session.summary(db).await
         }
+        "summary" if ended => session.summary(db).await,
+        "summary" => Ok(Value::Null),
         "session" | "next" => {
             if action == "next"
                 && let Some(why) = body.get("why")

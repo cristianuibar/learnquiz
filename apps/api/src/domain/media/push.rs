@@ -326,6 +326,69 @@ async fn lock_release(tx: &mut db::Transaction<'_>, hash: &str) -> laravel::Resu
     Ok(())
 }
 
+pub(crate) async fn subscribe(user: &str, input: &Value) -> laravel::Result<Value> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use web_push::{ContentEncoding, SubscriptionInfo, WebPushMessageBuilder};
+
+    let endpoint = input["endpoint"]
+        .as_str()
+        .filter(|s| web_endpoint(s))
+        .ok_or_else(|| abort_with(400, "Unsupported push service"))?;
+    let key = input["keys"]["p256dh"]
+        .as_str()
+        .ok_or_else(|| laravel::abort(400))?;
+    let auth = input["keys"]["auth"]
+        .as_str()
+        .ok_or_else(|| laravel::abort(400))?;
+    laravel::abort_unless(
+        auth.len() == 22
+            && URL_SAFE_NO_PAD.decode(auth).is_ok()
+            && key.len() == 87
+            && URL_SAFE_NO_PAD
+                .decode(key)
+                .is_ok_and(|bytes| bytes.first() == Some(&4)),
+        400,
+    )?;
+    laravel::abort_unless(vapid_config().is_some(), 503)?;
+    let info = SubscriptionInfo::new(endpoint, key, auth);
+    let mut builder = WebPushMessageBuilder::new(&info);
+    builder.set_payload(ContentEncoding::Aes128Gcm, b"{}");
+    builder
+        .build()
+        .map_err(|_| abort_with(400, "Invalid subscription public key"))?;
+    let db = db::default_connection()?;
+    let c = company(&db, user, laravel::now().timestamp().as_millisecond()).await?;
+    let (start, end, zone) = c.as_ref().map_or((540, 1020, "UTC"), |c| {
+        (
+            c.hours.start_minute,
+            c.hours.end_minute,
+            c.hours.timezone.as_str(),
+        )
+    });
+    db.transaction(async |tx| {
+        let saved=tx.query("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth)
+                  VALUES ($1,$2,$3,$4) ON CONFLICT(endpoint) DO UPDATE
+                  SET p256dh=excluded.p256dh,auth=excluded.auth WHERE push_subscriptions.user_id=excluded.user_id")
+            .bind(user).bind(endpoint).bind(key).bind(auth).insert().await?;
+        laravel::abort_unless(saved.rows_affected()==1,409)?;
+        enable(tx,user,start,end,zone).await?;
+        Ok(json!({"subscribed":true}))
+    }).await
+}
+
+async fn enable(
+    tx: &mut db::Transaction<'_>,
+    user: &str,
+    start: i32,
+    end: i32,
+    zone: &str,
+) -> laravel::Result<()> {
+    tx.query("INSERT INTO push_prefs(user_id,enabled,start_minute,end_minute,timezone)
+                  VALUES ($1,true,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET enabled=true,updated_at=now()")
+            .bind(user).bind(start).bind(end).bind(zone).insert().await?;
+    Ok(())
+}
+
 pub(crate) async fn register(
     user: &str,
     token: &str,
@@ -348,18 +411,27 @@ pub(crate) async fn register(
     db.transaction(async |tx| {
         if let Some(hash) = &hash {
             lock_release(tx, hash).await?;
-            if tx.query("SELECT EXISTS(SELECT FROM push_revocations WHERE hash=$1)")
-                .bind(hash).scalar::<bool>().await? == Some(true) {
+            if tx
+                .query("SELECT EXISTS(SELECT FROM push_revocations WHERE hash=$1)")
+                .bind(hash)
+                .scalar::<bool>()
+                .await?
+                == Some(true)
+            {
                 return Err(abort_with(409, "This registration was already released."));
             }
         }
-        tx.query("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,release_hash)
+        tx.query(
+            "INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,release_hash)
                   VALUES ($1,$2,'','',$3) ON CONFLICT(endpoint) DO UPDATE
-                  SET user_id=excluded.user_id,release_hash=excluded.release_hash")
-            .bind(user).bind(token).bind(hash.as_deref()).insert().await?;
-        tx.query("INSERT INTO push_prefs(user_id,enabled,start_minute,end_minute,timezone)
-                  VALUES ($1,true,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET enabled=true,updated_at=now()")
-            .bind(user).bind(start).bind(end).bind(zone).insert().await?;
+                  SET user_id=excluded.user_id,release_hash=excluded.release_hash",
+        )
+        .bind(user)
+        .bind(token)
+        .bind(hash.as_deref())
+        .insert()
+        .await?;
+        enable(tx, user, start, end, zone).await?;
         Ok(json!({"subscribed":true,"releasable":hash.is_some()}))
     })
     .await

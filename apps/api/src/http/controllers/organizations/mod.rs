@@ -99,12 +99,13 @@ async fn viewer(request: &Request, public: bool) -> laravel::Result<Option<Sessi
 }
 
 async fn authenticated(request: &Request) -> laravel::Result<Session> {
-    let channel =
-        if request.path().starts_with("/api/org/") && request.header("authorization").is_none() {
-            Channel::Web
-        } else {
-            Channel::Mobile
-        };
+    let channel = if request.path().starts_with("/web/")
+        || (request.path().starts_with("/api/org/") && request.header("authorization").is_none())
+    {
+        Channel::Web
+    } else {
+        Channel::Mobile
+    };
     let session = channel.require(request).await?;
     if session.user.is_anonymous {
         return Err(error(401, "Sign in first"));
@@ -157,12 +158,12 @@ pub async fn invite(request: Request) -> laravel::Result<Response> {
 
 #[utoipa::path(get,path="/api/v1/branding",responses((status=200,body=Option<Object>),(status=401)))]
 pub async fn branding(request: Request) -> laravel::Result<Response> {
-    respond(async { organizations::branding(viewer(&request, false).await?).await }.await)
+    respond(async { organizations::branding(viewer(&request, false).await?.as_ref()).await }.await)
 }
 
 #[utoipa::path(get,path="/api/v1/organizations/{orgId}/shell",params(("orgId"=String,Path)),responses((status=200,body=Object),(status=403)))]
 pub async fn shell(request: Request) -> laravel::Result<Response> {
-    respond(async { organizations::shell(portal(&request, false).await?).await }.await)
+    respond(async { organizations::shell(&portal(&request, false).await?).await }.await)
 }
 
 #[utoipa::path(get,path="/api/v1/organizations/{orgId}/access-context",params(("orgId"=String,Path)),responses((status=200,body=Object),(status=401)))]

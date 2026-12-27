@@ -15,6 +15,11 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .api_prefix("");
         })
+        .with_config(|config, _| {
+            if config.session.cookie == crate::auth::COOKIE {
+                config.session.cookie = "learnquiz_flash".into();
+            }
+        })
         .with_errors(|errors, _| {
             errors.respond(crate::http::controllers::organizations::request_error);
         })
@@ -35,6 +40,10 @@ pub fn configure() -> ApplicationBuilder {
                 .remove::<TrimStrings>()
                 .remove::<ConvertEmptyStringsToNull>();
             middleware.web(|web| {
+                web.replace(laravel::cookie::EncryptCookies::except([
+                    crate::auth::COOKIE,
+                ]));
+                web.append(crate::http::middleware::page_session);
                 web.append(inertia::middleware(routes::web::Inertia));
             });
         })

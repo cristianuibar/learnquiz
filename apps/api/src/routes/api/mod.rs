@@ -13,4 +13,6 @@ pub fn routes(route: &mut Router) {
     learner::routes(route);
     media::routes(route);
     organizations::routes(route);
+    controllers::web::learner::actions(route);
+    controllers::web::portal::actions(route);
 }

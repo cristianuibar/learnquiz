@@ -3,9 +3,12 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Learn Quiz</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+    <link rel="stylesheet" href="/build/app.css">
+    <script>try{const theme=localStorage.getItem("lq-theme");if(theme==="dark"||theme==="light")document.documentElement.dataset.theme=theme}catch{}</script>
     {{ inertia_head }}
     <script type="module" src="/build/app.js"></script>
   </head>
-  <body>{{ inertia }}</body>
+  <body class="font-sans antialiased [overflow-wrap:anywhere]">{{ inertia }}</body>
 </html>

@@ -79,6 +79,13 @@ impl Subscription {
             );
             return Some(request);
         }
+        self.web_request(
+            json!({"title": stem, "body": "Tap to answer.", "url": url}),
+            ttl,
+        )
+    }
+
+    fn web_request(&self, message: Value, ttl: i32) -> Option<Request> {
         if !push::web_endpoint(&self.endpoint) {
             return None;
         }
@@ -94,7 +101,7 @@ impl Subscription {
         if URL_SAFE_NO_PAD.encode(&signature.auth_k) != public {
             return None;
         }
-        let content = json!({"title": stem, "body": "Tap to answer.", "url": url}).to_string();
+        let content = message.to_string();
         let mut builder = WebPushMessageBuilder::new(&info);
         builder.set_vapid_signature(signature);
         builder.set_payload(ContentEncoding::Aes128Gcm, content.as_bytes());
@@ -120,7 +127,7 @@ impl Subscription {
         &self,
         db: &db::Connection,
         user: &str,
-        item: &str,
+        item: Option<&str>,
         now_ms: i64,
         response: Option<Response>,
     ) -> laravel::Result<()> {
@@ -187,9 +194,42 @@ async fn ttl(
     Ok(Some(remaining.min(3600)))
 }
 
+fn push_client() -> reqwest::ClientBuilder {
+    Client::builder().redirect(reqwest::redirect::Policy::none())
+}
+
+pub(crate) async fn test_push(user: &str, endpoint: &str) -> laravel::Result<Value> {
+    let db = db::default_connection()?;
+    let now = laravel::now().timestamp().as_millisecond();
+    let device = db.query(
+        "SELECT s.*, uuidv7()::text AS push_id FROM push_subscriptions s JOIN push_prefs p ON p.user_id=s.user_id
+         WHERE s.user_id=$1 AND s.endpoint=$2 AND p.enabled AND NOT p.paused")
+        .bind(user).bind(endpoint).select_one_as::<Subscription>().await?.ok_or_else(||laravel::abort_with(404,"Enable notifications on this browser first"))?;
+    let ttl = ttl(&db, user, now, false)
+        .await?
+        .ok_or_else(|| laravel::abort_with(409, "Outside your working hours"))?;
+    let request = device.web_request(json!({"title":"Learn Quiz","body":"Your test notification arrived. You’re ready to learn.","url":"/me"}),ttl).ok_or_else(||laravel::abort(503))?;
+    let response = push_client()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| laravel::abort(500))?
+        .execute(request)
+        .await
+        .ok();
+    let status = response.as_ref().map(|r| r.status().as_u16());
+    device.record(&db, user, None, now, response).await?;
+    match status {
+        Some(200..=299) => Ok(json!({"sent":true})),
+        Some(404 | 410) => Err(laravel::abort_with(
+            410,
+            "This subscription expired. Enable notifications again.",
+        )),
+        _ => Err(laravel::abort(502)),
+    }
+}
+
 pub async fn send_due_learning_pushes(now_ms: i64) -> laravel::Result<usize> {
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = push_client()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| laravel::abort(500))?;
@@ -278,7 +318,9 @@ pub async fn send_due_learning_pushes_with(
                 };
                 claim.ping().await.map_err(|_| laravel::abort(503))?;
                 let response = send(request).await;
-                device.record(&db, &user, &item, now(), response).await?;
+                device
+                    .record(&db, &user, Some(&item), now(), response)
+                    .await?;
                 sent += 1;
                 first = false;
             }
