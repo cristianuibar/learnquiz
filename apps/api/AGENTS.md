@@ -14,6 +14,8 @@ cargo run -- serve
 
 Run `cargo fmt --check`, `cargo check --locked` and `cargo test --locked`. Exercise auth, tenant access, state changes and replay through HTTP with PostgreSQL. Keep new tests in `tests/` and share setup through `src/testing.rs`. Follow the repository's bum-real-tests policy.
 
+Before serving behind a reverse proxy, set `TRUSTED_PROXIES` to the comma-separated IP addresses or CIDRs of the actual proxy hops. Have the edge overwrite incoming forwarding headers. Leave it unset for direct traffic. Verify that two clients behind the proxy have separate auth limits before cutover.
+
 ## Ownership
 
 - Keep application wiring in `app.rs`, runtime configuration in `config`, command registration in `console` and readiness checks in `preflight.rs`.

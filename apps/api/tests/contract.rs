@@ -319,3 +319,22 @@ async fn existing_account_login_claims_guest_learning_only_after_password_verifi
         .assert_status(401);
     Ok(())
 }
+
+#[laravel::test]
+async fn auth_limits_isolate_clients_only_behind_a_trusted_proxy(app: Application) {
+    for (peer, expected) in [([10, 0, 0, 1], 200), ([192, 0, 2, 1], 429)] {
+        for _ in 0..30 {
+            app.post("/api/v1/auth/refresh")
+                .with_ip(peer)
+                .header("X-Forwarded-For", "203.0.113.1")
+                .json(json!({"refreshToken":"invalid"}))
+                .await
+                .assert_status(401);
+        }
+        app.post("/api/v1/auth/guest")
+            .with_ip(peer)
+            .header("X-Forwarded-For", "203.0.113.2")
+            .await
+            .assert_status(expected);
+    }
+}

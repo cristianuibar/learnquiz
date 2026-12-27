@@ -8,6 +8,7 @@ pub fn create() -> laravel::Application {
         )
         .with_envs([
             ("DB_CONNECTION", "postgres"),
+            ("TRUSTED_PROXIES", "10.0.0.1"),
             (
                 "JWT_SECRET",
                 "test-only-signing-key-never-used-outside-tests",

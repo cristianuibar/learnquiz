@@ -16,6 +16,16 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, config| {
             crate::config::validate(config);
+            let proxies = &config.section::<crate::config::Edge>().trusted_proxies;
+            if !proxies.is_empty() {
+                assert!(
+                    proxies.iter().all(|proxy| proxy.trim() != "*"),
+                    "TRUSTED_PROXIES requires explicit addresses"
+                );
+                middleware
+                    .try_trust_proxies(proxies)
+                    .expect("Invalid TRUSTED_PROXIES");
+            }
             middleware
                 .remove::<TrimStrings>()
                 .remove::<ConvertEmptyStringsToNull>();

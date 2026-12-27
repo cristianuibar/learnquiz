@@ -16,3 +16,9 @@ pub(crate) fn validate(config: &laravel::config::Config) {
         "JWT_SECRET needs at least 32 bytes"
     );
 }
+
+#[derive(Clone, Section)]
+pub(crate) struct Edge {
+    #[env("TRUSTED_PROXIES", separator = ",", default = "")]
+    pub trusted_proxies: Vec<String>,
+}
