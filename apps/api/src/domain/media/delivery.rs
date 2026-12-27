@@ -194,12 +194,8 @@ async fn ttl(
     Ok(Some(remaining.min(3600)))
 }
 
-fn client() -> laravel::Result<Client> {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| laravel::abort(500))
+fn push_client() -> reqwest::ClientBuilder {
+    Client::builder().redirect(reqwest::redirect::Policy::none())
 }
 
 pub(crate) async fn test_push(user: &str, endpoint: &str) -> laravel::Result<Value> {
@@ -213,7 +209,13 @@ pub(crate) async fn test_push(user: &str, endpoint: &str) -> laravel::Result<Val
         .await?
         .ok_or_else(|| laravel::abort_with(409, "Outside your working hours"))?;
     let request = device.web_request(json!({"title":"Learn Quiz","body":"Your test notification arrived. You’re ready to learn.","url":"/me"}),ttl).ok_or_else(||laravel::abort(503))?;
-    let response = client()?.execute(request).await.ok();
+    let response = push_client()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| laravel::abort(500))?
+        .execute(request)
+        .await
+        .ok();
     let status = response.as_ref().map(|r| r.status().as_u16());
     device.record(&db, user, None, now, response).await?;
     match status {
@@ -227,7 +229,10 @@ pub(crate) async fn test_push(user: &str, endpoint: &str) -> laravel::Result<Val
 }
 
 pub async fn send_due_learning_pushes(now_ms: i64) -> laravel::Result<usize> {
-    let client = client()?;
+    let client = push_client()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| laravel::abort(500))?;
     send_due_learning_pushes_with(now_ms, async |request| client.execute(request).await.ok()).await
 }
 
