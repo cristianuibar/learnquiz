@@ -62,3 +62,6 @@ VALUES ('sent','old-user','device','accepted','button','play',1700000001000);
 INSERT INTO push_prefs(user_id,enabled,timezone,days_json,updated_at)
 VALUES ('old-user',1,'Europe/Bucharest','[1,2,3]',1700000001000);
 INSERT INTO push_revocations(hash,revoked_at) VALUES ('previous-hash',1700000001000);
+
+INSERT INTO model_calls(id,learner_id,topic_id,purpose,model,latency_ms,prompt_tokens,cost_usd,ok,created_at)
+VALUES ('capped','old-user','removed-topic','curriculum','model-a',240,123,0.015,0,1700000000000);

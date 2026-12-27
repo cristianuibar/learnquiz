@@ -100,7 +100,14 @@ Confirm D1 migrations through `0024` and review any newer schema before proceedi
 ./learnquiz-api d1:import "$snapshot/d1.sqlite"
 ```
 
-Require zero pending migrations, successful exits, matching source and target counts for every imported table on both passes, `orphans=0 invalid_fsrs=0` and unchanged state on replay. Preserve aggregate evidence. Investigate any divergence offline and start with another clean database. Never import over a serving database. Verify sampled due dates, review history, role assignments, source versions, model usage and R2 object keys. R2 bytes stay in place. Keep mail, cron and public requests off this target during verification.
+Require zero pending migrations, successful exits, matching source and target counts for every imported table on both passes, `orphans=0 invalid_fsrs=0` and unchanged state on replay. Reconcile the reported `model_calls` count `missing_topics_cleared` with the following query against the SQLite snapshot. A daily cap can cause the Worker to remove a topic after a billed attempt. The importer keeps the call and its usage and sets only the missing topic reference to SQL NULL, matching PostgreSQL deletion semantics.
+
+```sql
+SELECT count(*) FROM model_calls m
+WHERE m.topic_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id=m.topic_id);
+```
+
+Preserve aggregate evidence. Investigate any divergence offline and start with another clean database. Never import over a serving database. Verify sampled due dates, review history, role assignments, source versions, model usage and R2 object keys. R2 bytes stay in place. Keep mail, cron and public requests off this target during verification.
 
 ## Phase 4 gates and sequence
 

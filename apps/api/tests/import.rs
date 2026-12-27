@@ -55,6 +55,7 @@ async fn rehearse_d1_cutover_and_recover_an_imported_learner(
         import()
             .await
             .assert_successful()
+            .assert_output_contains("model_calls source=2 target=2 missing_topics_cleared=1")
             .assert_output_contains("concepts source=2 target=2")
             .assert_output_contains("learner_item source=1 target=1")
             .assert_output_contains("orphans=0 invalid_fsrs=0");
@@ -81,6 +82,13 @@ async fn rehearse_d1_cutover_and_recover_an_imported_learner(
             "{table}"
         );
     }
+    assert_eq!(
+        db::query!("SELECT count(*) FROM model_calls WHERE
+            (id='capped' AND topic_id IS NULL AND learner_id='old-user' AND prompt_tokens=123 AND cost_usd=0.015)
+            OR (id='call' AND topic_id='safety')")
+            .scalar::<i64>().await?,
+        Some(2)
+    );
     let preserved = db::query!(
         "SELECT count(*) FROM learner_item l JOIN attempts a USING (learner_id,item_id)
          WHERE l.state=2 AND l.stability=3.2 AND l.difficulty=5.25 AND l.reps=1 AND l.scheduled_days=3

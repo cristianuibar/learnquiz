@@ -194,6 +194,17 @@ async fn copy_table(
             .insert()
             .await?;
     }
+    let mut adjustments = String::new();
+    if label == "model_calls" {
+        let cleared = tx
+            .query(
+                "UPDATE d1_stage SET topic_id=NULL WHERE topic_id IS NOT NULL
+            AND NOT EXISTS (SELECT FROM topics WHERE id=d1_stage.topic_id)",
+            )
+            .update()
+            .await?;
+        adjustments = format!(" missing_topics_cleared={cleared}");
+    }
     tx.query(AssertSqlSafe(format!(
         "INSERT INTO {table} ({names}) SELECT {names} FROM d1_stage ON CONFLICT DO NOTHING"
     )))
@@ -206,5 +217,7 @@ async fn copy_table(
         return Err(abort_with(400, "Source and target differ"));
     }
     tx.query("DROP TABLE d1_stage").statement().await?;
-    Ok(format!("{label} source={count} target={target}"))
+    Ok(format!(
+        "{label} source={count} target={target}{adjustments}"
+    ))
 }
