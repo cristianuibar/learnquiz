@@ -44,6 +44,8 @@ impl ModelServer {
                         "503 Service Unavailable",
                         json!({"error":"private model diagnostics"}),
                     )
+                } else if reply == 429 {
+                    ("429 Too Many Requests", json!({"error":"rate limited"}))
                 } else if reply.get("b64_json").is_some() {
                     assert!(headers.starts_with("POST /v1/images/generations "));
                     ("200 OK", json!({"data":[reply]}))

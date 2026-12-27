@@ -131,3 +131,46 @@ async fn rate_limited_jobs_resume_at_the_next_unpaid_step() -> laravel::Result<(
     })
     .await
 }
+
+#[laravel::test]
+async fn provider_throttling_does_not_exhaust_curriculum_attempts() -> laravel::Result<()> {
+    let server = common::ModelServer::new(vec![
+        json!(429),
+        json!(429),
+        json!(429),
+        json!({"units":[]}),
+    ]);
+    let app = app::testing::create_with_env(&server.env());
+    app.scope(async || {
+        db::query!(
+            r#"INSERT INTO "user"(id,name,email) VALUES ('owner','Owner','owner@example.org')"#
+        )
+        .insert()
+        .await?;
+        app::jobs::generation::create_topic("owner", "Shapes", None, None).await?;
+        for _ in 0..3 {
+            assert!(run_one().await?);
+            assert!(!run_one().await?);
+            db::query!("UPDATE generation_jobs SET available_at=now()-interval '1 minute'")
+                .update()
+                .await?;
+        }
+        assert_eq!(
+            db::query!("SELECT count(*) FROM model_calls WHERE NOT ok AND error='HTTP 429'")
+                .scalar::<i64>()
+                .await?,
+            Some(3)
+        );
+        assert!(run_one().await?);
+        assert_eq!(
+            db::query!("SELECT status FROM topics")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("ready")
+        );
+        assert_eq!(server.requests().len(), 4);
+        Ok(())
+    })
+    .await
+}

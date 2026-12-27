@@ -67,20 +67,24 @@ struct Usage {
     completion_tokens: i32,
 }
 
-async fn send(request: RequestBuilder) -> std::result::Result<Value, String> {
-    let network = |_: reqwest::Error| "Provider unavailable".to_string();
+async fn send(request: RequestBuilder) -> std::result::Result<Value, (u16, String)> {
+    let network = |_: reqwest::Error| (502, "Provider unavailable".to_string());
     let mut response = request.send().await.map_err(network)?;
     if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+        let status = response.status().as_u16();
+        return Err((
+            if status == 429 { 429 } else { 502 },
+            format!("HTTP {status}"),
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network)? {
         if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
-            return Err("Provider response too large".into());
+            return Err((502, "Provider response too large".into()));
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "Invalid provider response".into())
+    serde_json::from_slice(&bytes).map_err(|_| (502, "Invalid provider response".into()))
 }
 
 fn output(body: &Value, image: bool) -> Option<Value> {
@@ -141,7 +145,7 @@ pub async fn call(topic: &str, user: &str, purpose: &str, prompt: &str) -> Resul
             response
                 .as_ref()
                 .err()
-                .map_or("Invalid model output", String::as_str),
+                .map_or("Invalid model output", |(_, message)| message.as_str()),
         )
     } else {
         None
@@ -167,5 +171,5 @@ pub async fn call(topic: &str, user: &str, purpose: &str, prompt: &str) -> Resul
         WHERE id=$1")
         .bind(id).bind(latency).bind(usage.prompt_tokens).bind(usage.completion_tokens)
         .bind(reasoning).bind(cost).bind(result.is_some()).bind(error).bind(metered).update().await?;
-    result.ok_or_else(|| abort(if response.is_err() { 502 } else { 422 }))
+    result.ok_or_else(|| abort(response.err().map_or(422, |(status, _)| status)))
 }
