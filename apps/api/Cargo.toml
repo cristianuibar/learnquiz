@@ -10,18 +10,26 @@ doctest = false
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }
+base64 = "0.22"
 email_address = "0.2"
 hex = "0.4"
 jsonwebtoken = "9"
 laravel-rust = { version = "=0.5.0", features = ["database-postgres"] }
+mime = "0.3"
+percent-encoding = "2"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
 utoipa = "5"
+web-push = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+http = "1"
 
 [profile.dev]
 debug = false

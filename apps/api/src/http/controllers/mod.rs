@@ -1,3 +1,4 @@
+pub mod media;
 use laravel::prelude::*;
 use serde::Serialize;
 
