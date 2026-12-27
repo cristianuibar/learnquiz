@@ -15,6 +15,7 @@ pub(crate) const COOKIE: &str = "learnquiz_session";
 pub enum Channel {
     Web,
     Mobile,
+    Installed,
 }
 
 #[derive(Clone)]
@@ -31,6 +32,12 @@ pub struct SignedIn {
     access_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     refresh_token: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct InstalledSession {
+    user: User,
+    token: String,
 }
 
 impl Session {
@@ -71,7 +78,7 @@ impl Channel {
                     )
                     .bind(digest(&cookie))
             }
-            Self::Mobile => {
+            Self::Mobile | Self::Installed => {
                 let token = request.bearer_token().ok_or_else(|| laravel::abort(401))?;
                 let claims = tokens::verify(token, Purpose::Access)?;
                 connection
@@ -106,8 +113,13 @@ impl Channel {
             Self::Web => ("web", hex::encode(rand::random::<[u8; 32]>()), None),
             Self::Mobile => (
                 "mobile",
-                tokens::issue(&user.id, &id, Purpose::Refresh)?,
-                Some(tokens::issue(&user.id, &id, Purpose::Access)?),
+                tokens::issue(&user.id, &id, Purpose::Refresh, SESSION_SECONDS)?,
+                Some(tokens::issue(&user.id, &id, Purpose::Access, 15 * 60)?),
+            ),
+            Self::Installed => (
+                "mobile",
+                tokens::issue(&user.id, &id, Purpose::Access, SESSION_SECONDS)?,
+                None,
             ),
         };
         tx.query(
@@ -121,27 +133,36 @@ impl Channel {
         .bind(SESSION_SECONDS)
         .insert()
         .await?;
-        let response = Json(SignedIn {
-            user,
-            access_token,
-            refresh_token: matches!(self, Self::Mobile).then(|| token.clone()),
-        })
-        .with_header("cache-control", "no-store");
-        Ok(match self {
-            Self::Web => response.with_header("set-cookie", cookie(&token, SESSION_SECONDS)),
-            Self::Mobile => response,
-        })
+        let response = match self {
+            Self::Installed => Json(InstalledSession { user, token }).into_response(),
+            Self::Web => Json(SignedIn {
+                user,
+                access_token: None,
+                refresh_token: None,
+            })
+            .with_header("set-cookie", cookie(&token, SESSION_SECONDS)),
+            Self::Mobile => Json(SignedIn {
+                user,
+                access_token,
+                refresh_token: Some(token),
+            })
+            .into_response(),
+        };
+        Ok(response.with_header("cache-control", "no-store"))
     }
 
     async fn current(self, request: &Request) -> laravel::Result<Option<Session>> {
         match self {
             Self::Web if request.cookie(COOKIE).is_none() => return Ok(None),
-            Self::Mobile if request.header("authorization").is_none() => return Ok(None),
+            Self::Mobile | Self::Installed if request.header("authorization").is_none() => {
+                return Ok(None);
+            }
             _ => {}
         }
         match self.require(request).await {
             Err(error)
-                if matches!(self, Self::Web) && error.status() == StatusCode::UNAUTHORIZED =>
+                if matches!(self, Self::Web | Self::Installed)
+                    && error.status() == StatusCode::UNAUTHORIZED =>
             {
                 Ok(None)
             }
@@ -255,6 +276,9 @@ impl Channel {
         Ok(match self {
             Self::Web => response.with_header("set-cookie", cookie("", 0)),
             Self::Mobile => response,
+            Self::Installed => {
+                Json(serde_json::json!({"success":true})).with_header("cache-control", "no-store")
+            }
         })
     }
 }

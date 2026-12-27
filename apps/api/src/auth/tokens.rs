@@ -20,11 +20,12 @@ pub struct Claims {
     exp: i64,
 }
 
-pub fn issue(user: &str, session: &str, purpose: Purpose) -> laravel::Result<String> {
-    let lifetime = match purpose {
-        Purpose::Access => 15 * 60,
-        Purpose::Refresh => SESSION_SECONDS,
-    };
+pub fn issue(
+    user: &str,
+    session: &str,
+    purpose: Purpose,
+    lifetime: i64,
+) -> laravel::Result<String> {
     let claims = Claims {
         sub: user.to_owned(),
         sid: session.to_owned(),
