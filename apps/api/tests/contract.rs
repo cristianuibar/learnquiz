@@ -217,3 +217,105 @@ async fn login_checks_password_and_rechecks_membership_and_bans(
         .assert_status(401);
     Ok(())
 }
+
+#[laravel::test]
+async fn active_web_guest_renews_both_cookie_and_database_expiry(
+    app: Application,
+) -> laravel::Result<()> {
+    let guest = app
+        .post("/auth/guest")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({}))
+        .await;
+    guest.assert_status(200);
+    db::query!(
+        "UPDATE session SET created_at = now() - interval '29 days',
+            updated_at = now() - interval '29 days', expires_at = now() + interval '1 day'"
+    )
+    .update()
+    .await?;
+    let renewed = app.get("/auth/me").with_cookies_from(&guest).await;
+    renewed
+        .assert_status(200)
+        .assert_cookie_present("learnquiz_session");
+    assert_eq!(
+        db::query!("SELECT expires_at > now() + interval '29 days' FROM session")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    app.get("/auth/me")
+        .with_cookies_from(&renewed)
+        .await
+        .assert_status(200)
+        .assert_json_path("user.isAnonymous", true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn existing_account_login_claims_guest_learning_only_after_password_verification(
+    app: Application,
+) -> laravel::Result<()> {
+    let account = app.post("/api/v1/auth/register").json(credentials()).await;
+    account.assert_status(200);
+    let account = account.json();
+    let owner = account["user"]["id"].as_str().unwrap();
+    let guest = app
+        .post("/auth/guest")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({}))
+        .await;
+    guest.assert_status(200);
+    let profile = guest.json();
+    let id = profile["user"]["id"].as_str().unwrap();
+    db::query!("INSERT INTO topics(id,learner_id,title) VALUES ('topic',{id},'Practice')")
+        .insert()
+        .await?;
+    db::query!("INSERT INTO learner_topic(learner_id,topic_id,xp) VALUES ({id},'topic',42)")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO badges(learner_id,badge,earned_at)
+         VALUES ({owner},'first',now()),({id},'first',now()),({id},'second',now())"
+    )
+    .insert()
+    .await?;
+    let mut invalid = credentials();
+    invalid["password"] = json!("incorrect password");
+    app.post("/auth/login")
+        .with_cookies_from(&guest)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(invalid)
+        .await
+        .assert_status(401);
+    app.get("/auth/me")
+        .with_cookies_from(&guest)
+        .await
+        .assert_status(200)
+        .assert_json_path("user.id", id);
+    app.post("/auth/login")
+        .with_cookies_from(&guest)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(credentials())
+        .await
+        .assert_status(200)
+        .assert_json_path("user.id", owner);
+    let xp = db::query!(
+        "SELECT xp FROM learner_topic l JOIN topics t ON t.id=l.topic_id
+         AND t.learner_id=l.learner_id WHERE l.learner_id={owner}"
+    )
+    .scalar::<i32>()
+    .await?;
+    assert_eq!(xp, Some(42));
+    assert_eq!(
+        db::query!("SELECT count(*) FROM badges WHERE learner_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    app.get("/auth/me")
+        .with_cookies_from(&guest)
+        .await
+        .assert_status(401);
+    Ok(())
+}

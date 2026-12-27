@@ -77,15 +77,17 @@ async fn register(request: Request) -> laravel::Result<Response> {
 }
 
 #[utoipa::path(post, path = "/api/v1/auth/login", request_body = Credentials,
-    responses((status = 200, body = SignedIn), (status = 401)))]
+    responses((status = 200, body = SignedIn), (status = 401), (status = 409)))]
 async fn login(request: Request) -> laravel::Result<Response> {
     let input = request.json::<Credentials>()?;
-    Channel::Mobile.login(input.email, input.password).await
+    Channel::Mobile
+        .login(&request, input.email, input.password)
+        .await
 }
 
-#[utoipa::path(post, path = "/api/v1/auth/guest", responses((status = 200, body = SignedIn)))]
-async fn guest() -> laravel::Result<Response> {
-    Channel::Mobile.guest().await
+#[utoipa::path(post, path = "/api/v1/auth/guest", responses((status = 200, body = SignedIn), (status = 409)))]
+async fn guest(request: Request) -> laravel::Result<Response> {
+    Channel::Mobile.guest(&request).await
 }
 
 #[utoipa::path(post, path = "/api/v1/auth/refresh", request_body = Refresh,
@@ -120,20 +122,26 @@ async fn web_register(request: Request) -> laravel::Result<Response> {
 }
 
 #[utoipa::path(post, path = "/auth/login", request_body = Credentials,
-    responses((status = 200, body = SignedIn), (status = 401), (status = 403)))]
+    responses((status = 200, body = SignedIn), (status = 401), (status = 403), (status = 409)))]
 async fn web_login(request: Request) -> laravel::Result<Response> {
     let input = request.json::<Credentials>()?;
-    Channel::Web.login(input.email, input.password).await
+    Channel::Web
+        .login(&request, input.email, input.password)
+        .await
 }
 
-#[utoipa::path(post, path = "/auth/guest", responses((status = 200, body = SignedIn), (status = 403)))]
-async fn web_guest() -> laravel::Result<Response> {
-    Channel::Web.guest().await
+#[utoipa::path(post, path = "/auth/guest", responses((status = 200, body = SignedIn), (status = 403), (status = 409)))]
+async fn web_guest(request: Request) -> laravel::Result<Response> {
+    Channel::Web.guest(&request).await
 }
 
 #[utoipa::path(get, path = "/auth/me", responses((status = 200, body = SignedIn), (status = 401)))]
 async fn web_me(request: Request) -> laravel::Result<Response> {
-    Ok(Channel::Web.require(&request).await?.profile())
+    Channel::Web
+        .require(&request)
+        .await?
+        .renew_web(&request)
+        .await
 }
 
 #[utoipa::path(post, path = "/auth/logout", responses((status = 204), (status = 401), (status = 403)))]
