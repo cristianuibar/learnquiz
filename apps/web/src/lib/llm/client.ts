@@ -49,9 +49,9 @@ export function jobModel(job: ModelJob, fallback = false) {
       ? { provider: 'meta' as const, model: 'muse-spark-1.3' }
       : jobs[job] === undefined
       ? { provider: env.LLM_PROFILE, model: job === 'voice' ? 'muse-voice-transcribe-1.0' : job === 'image' ? env.IMAGE_MODEL : env.LLM_MODEL }
-      : z.object({ provider: z.enum(['meta', 'baseten', 'fireworks']), model: z.string().min(1) }).parse(jobs[job])
+      : z.object({ provider: z.enum(['openai', 'meta', 'baseten', 'fireworks']), model: z.string().min(1) }).parse(jobs[job])
     const modelId = selected.provider === 'fireworks' ? selected.model.replace(/^accounts\/fireworks\/models\//, '') : selected.model
-    if (!META_MODELS.has(modelId)) throw new Error('Only Meta models are supported')
+    if (selected.provider !== 'openai' && !META_MODELS.has(modelId)) throw new Error('Only Meta models are supported')
     const provider = selected.provider === 'ollama'
       ? { baseUrl: env.LLM_BASE_URL, keyBinding: 'LLM_API_KEY' as const, jsonMode: 'json_object' as const }
       : PROVIDERS[selected.provider]
@@ -60,7 +60,7 @@ export function jobModel(job: ModelJob, fallback = false) {
       ...selected,
       modelId,
       baseUrl: (selected.provider === env.LLM_PROFILE ? env.LLM_BASE_URL : provider.baseUrl).replace(/\/$/, ''),
-      apiKey: env[provider.keyBinding] || (selected.provider === env.LLM_PROFILE ? env.LLM_API_KEY : undefined),
+      apiKey: env[provider.keyBinding] || (selected.provider === env.LLM_PROFILE && selected.provider !== 'openai' ? env.LLM_API_KEY : undefined),
       jsonMode: provider.jsonMode,
     }
   } catch {
@@ -159,7 +159,8 @@ async function callJson<T>(opts: ChatJsonOpts<T>, selected: ReturnType<typeof jo
           body: JSON.stringify({
             model: selected.model,
             messages,
-            max_tokens: opts.maxTokens ?? 8192, // reasoning tokens spend this budget too
+            [selected.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: opts.maxTokens ?? 8192, // reasoning tokens spend this budget too
+            ...(selected.provider === 'openai' && { reasoning_effort: 'low' }),
             ...(selected.provider === 'meta' && opts.reasoningEffort && { reasoning_effort: opts.reasoningEffort }),
             response_format: strict
               ? { type: 'json_schema', json_schema: { name: opts.schemaName, strict: true, schema: jsonSchema } }

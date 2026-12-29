@@ -1,4 +1,5 @@
 export const PROVIDERS = {
+  openai: { baseUrl: 'https://api.openai.com/v1', keyBinding: 'OPENAI_API_KEY', jsonMode: 'json_object' },
   meta: { baseUrl: 'https://api.meta.ai/v1', keyBinding: 'LLM_API_KEY', jsonMode: 'json_schema' },
   baseten: { baseUrl: 'https://inference.baseten.co/v1', keyBinding: 'BASETEN_API_KEY', jsonMode: 'json_object' },
   fireworks: { baseUrl: 'https://api.fireworks.ai/inference/v1', keyBinding: 'FIREWORKS_API_KEY', jsonMode: 'json_object' },
