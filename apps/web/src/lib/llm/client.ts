@@ -59,7 +59,7 @@ export function jobModel(job: ModelJob, fallback = false) {
     return {
       ...selected,
       modelId,
-      baseUrl: (selected.provider === env.LLM_PROFILE ? env.LLM_BASE_URL : provider.baseUrl).replace(/\/$/, ''),
+      baseUrl: (selected.provider === env.LLM_PROFILE && selected.provider !== 'openai' ? env.LLM_BASE_URL : provider.baseUrl).replace(/\/$/, ''),
       apiKey: env[provider.keyBinding] || (selected.provider === env.LLM_PROFILE && selected.provider !== 'openai' ? env.LLM_API_KEY : undefined),
       jsonMode: provider.jsonMode,
     }
