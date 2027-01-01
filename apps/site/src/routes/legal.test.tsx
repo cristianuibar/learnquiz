@@ -9,7 +9,7 @@ import { Route as termsRoute } from './terms'
 
 const CONTROLLER = 'LearnQuiz is run by its founder as a sole proprietor, based in Timișoara, Romania. It is not yet a registered company.'
 const SUPPORT = 'hello@learnquiz.com'
-const AGE = 'LearnQuiz is for adults at work and is not meant for anyone under 16.'
+const AGE = 'LearnQuiz is for adults and is not meant for anyone under 18.'
 
 // Server-render the route as the prerenderer does, then read it back as a document.
 async function prerender(path: string) {
@@ -50,10 +50,12 @@ it('keeps the privacy notice’s draft sections and drops the draft disclaimer',
   for (const line of [
     'Your answers, how sure you were, how long each answer took, and your progress.',
     'What you type in a reflection or a report note is stored with the attempt.',
+    'When you create a topic from a document or photo, LearnQuiz stores the text you submit with the topic. It does not keep the original file.',
     "You and your company's admins.",
     'Your training and development.',
-    'The app does not read your camera, your sensors or your health data. Voice recordings are not stored.',
-    'Cloudflare hosts the app. Meta models write questions, grade written answers and transcribe voice answers when you choose to use voice.',
+    'The app does not read your camera, your sensors or your health data.',
+    "Cloudflare hosts the app. Google's Gemini API writes questions, grades and explains your written answers, and reads the documents and photos you add to a topic.",
+    'Google processes this content to provide the service and does not use it to improve its products. Google keeps logs for a limited time to detect abuse.',
   ]) expect(body).toContain(line)
   expect(body).not.toContain('Draft notice')
 })

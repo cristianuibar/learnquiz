@@ -13,6 +13,7 @@ const sections: LegalSection[] = [
     blocks: [
       'Your answers, how sure you were, how long each answer took, and your progress.',
       'What you type in a reflection or a report note is stored with the attempt.',
+      'When you create a topic from a document or photo, LearnQuiz stores the text you submit with the topic. It does not keep the original file.',
     ],
   },
   { id: 'sees', heading: 'Who sees it', blocks: ["You and your company's admins."] },
@@ -20,19 +21,20 @@ const sections: LegalSection[] = [
   {
     id: 'never',
     heading: 'What is never recorded',
-    blocks: ['The app does not read your camera, your sensors or your health data. Voice recordings are not stored.'],
+    blocks: ['The app does not read your camera, your sensors or your health data.'],
   },
   {
     id: 'processors',
     heading: 'Processors',
     blocks: [
-      'Cloudflare hosts the app. Meta models write questions, grade written answers and transcribe voice answers when you choose to use voice.',
+      "Cloudflare hosts the app. Google's Gemini API writes questions, grades and explains your written answers, and reads the documents and photos you add to a topic.",
+      'Google processes this content to provide the service and does not use it to improve its products. Google keeps logs for a limited time to detect abuse.',
     ],
   },
   {
     id: 'age',
     heading: 'Who may use it',
-    blocks: ['LearnQuiz is for adults at work and is not meant for anyone under 16.'],
+    blocks: ['LearnQuiz is for adults and is not meant for anyone under 18.'],
   },
   {
     id: 'contact',
