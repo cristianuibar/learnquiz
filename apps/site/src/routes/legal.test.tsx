@@ -50,11 +50,13 @@ it('keeps the privacy notice’s draft sections and drops the draft disclaimer',
   for (const line of [
     'Your answers, how sure you were, how long each answer took, and your progress.',
     'What you type in a reflection or a report note is stored with the attempt.',
-    'When you create a topic from a document or photo, LearnQuiz stores the text you submit with the topic. It does not keep the original file.',
+    'When you add a document or photo to a personal topic, LearnQuiz stores the text you submit with the topic. It does not keep the original file.',
+    'LearnQuiz keeps PDFs that company admins upload for team training.',
     "You and your company's admins.",
     'Your training and development.',
     'The app does not read your camera, your sensors or your health data.',
-    "Cloudflare hosts the app. Google's Gemini API writes questions, grades and explains your written answers, and reads the documents and photos you add to a topic.",
+    "Cloudflare hosts the app. Google's Gemini API reads the documents and photos you add to a personal topic, builds your learning path and writes questions. It grades written answers and explains your answers when you ask.",
+    'Gemini uses your topic, quiz results, confidence ratings and progress to summarize your placement and order the questions in your sessions.',
     'Google processes this content to provide the service and does not use it to improve its products. Google keeps logs for a limited time to detect abuse.',
   ]) expect(body).toContain(line)
   expect(body).not.toContain('Draft notice')
