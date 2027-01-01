@@ -5,7 +5,7 @@ const sections: LegalSection[] = [
   {
     id: 'age',
     heading: 'Who may use it',
-    blocks: ['LearnQuiz is for adults at work and is not meant for anyone under 16.'],
+    blocks: ['LearnQuiz is for adults and is not meant for anyone under 18.'],
   },
   {
     id: 'accounts',
